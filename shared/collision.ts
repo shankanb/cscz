@@ -47,6 +47,16 @@ export class World {
     return allowed;
   }
 
+  /** Kind of surface directly under a standing hull (for footstep sounds), or null if airborne. */
+  surfaceAt(px: number, py: number, pz: number, hw: number): BoxKind | null {
+    for (const box of this.boxes) {
+      if (Math.abs(box.max[1] - py) > 0.5) continue;
+      if (px + hw <= box.min[0] || px - hw >= box.max[0] || pz + hw <= box.min[2] || pz - hw >= box.max[2]) continue;
+      return box.kind;
+    }
+    return null;
+  }
+
   /** True if the hull overlaps any box. */
   intersects(px: number, py: number, pz: number, hw: number, h: number): boolean {
     const a0 = px - hw, a1 = py, a2 = pz - hw;

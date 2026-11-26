@@ -121,7 +121,9 @@ test('replaying pending commands equals never having been corrected', () => {
 });
 
 test('interpolation blends between snapshots and holds without extrapolating', () => {
-  const mk = (t: number, x: number): Sample => ({ t, x, y: 0, z: 0, yaw: 0, pitch: 0, crouched: false, alive: true, weapon: 3 });
+  const mk = (t: number, x: number): Sample => ({
+    t, x, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vy: 0, vz: 0, crouched: false, onGround: true, alive: true, weapon: 3,
+  });
   const buf = [mk(1.0, 0), mk(1.1, 100), mk(1.2, 200)];
   assert.ok(Math.abs(sampleAt(buf, 1.05).x - 50) < 1e-9);
   assert.ok(Math.abs(sampleAt(buf, 1.15).x - 150) < 1e-9);

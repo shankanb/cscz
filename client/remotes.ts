@@ -3,6 +3,7 @@ import { MOVE } from '../shared/constants';
 import type { PlayerState } from '../shared/movement';
 import type { LobbyPlayer, Team } from '../shared/protocol';
 import { WEAPON_LIST } from '../shared/weapons';
+import { getTextures } from './textures';
 
 /** Remote players are drawn this far in the past so there are always two snapshots to blend. */
 export const INTERP_DELAY = 0.1; // seconds
@@ -11,7 +12,8 @@ const TEAM_COLOR: Record<Team, number> = { T: 0xd9822b, CT: 0x3b7dd8 };
 
 export interface Sample {
   t: number; x: number; y: number; z: number; yaw: number; pitch: number;
-  crouched: boolean; alive: boolean; weapon: number;
+  vx: number; vy: number; vz: number;
+  crouched: boolean; onGround: boolean; alive: boolean; weapon: number;
 }
 
 function nameSprite(name: string): THREE.Sprite {
@@ -47,13 +49,17 @@ class RemoteView {
   constructor(name: string, team: Team) {
     this.name = name;
     this.team = team;
+    const tex = getTextures();
     this.body = new THREE.Mesh(
       new THREE.BoxGeometry(32, MOVE.standHeight - 14, 32),
-      new THREE.MeshLambertMaterial({ color: TEAM_COLOR[team] }),
+      new THREE.MeshLambertMaterial({ color: TEAM_COLOR[team], map: tex.cloth }),
     );
     this.body.position.y = (MOVE.standHeight - 14) / 2;
-    const skull = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), new THREE.MeshLambertMaterial({ color: 0xe0b894 }));
-    this.gun = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0x222222 }));
+    // head: the face texture goes on the front (-Z) side, plain skin elsewhere
+    const skin = new THREE.MeshLambertMaterial({ color: 0xe0b894 });
+    const face = new THREE.MeshLambertMaterial({ map: tex.face });
+    const skull = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), [skin, skin, skin, skin, skin, face]);
+    this.gun = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0x222222, map: tex.metal }));
     this.flashMesh = new THREE.Mesh(new THREE.BoxGeometry(5, 5, 6), new THREE.MeshBasicMaterial({ color: 0xffe9a0 }));
     this.flashMesh.visible = false;
     this.head.add(skull, this.gun, this.flashMesh);
@@ -116,12 +122,15 @@ class RemoteView {
   get position(): THREE.Vector3 { return this.root.position; }
 
   dispose(): void {
+    // Textures are shared (see textures.ts) so only geometry, materials and the name tag are released.
     this.root.traverse((o) => {
       const m = o as THREE.Mesh;
       m.geometry?.dispose();
-      const mat = m.material as THREE.Material | undefined;
-      (mat as THREE.SpriteMaterial | undefined)?.map?.dispose();
-      mat?.dispose();
+      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+      for (const mat of mats) {
+        if (o instanceof THREE.Sprite) (mat as THREE.SpriteMaterial).map?.dispose();
+        mat.dispose();
+      }
     });
   }
 }
@@ -136,12 +145,18 @@ export class Remotes {
   push(id: number, serverTime: number, s: PlayerState, alive: boolean, weapon: number): void {
     let buf = this.bufs.get(id);
     if (!buf) this.bufs.set(id, (buf = []));
-    buf.push({ t: serverTime, x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: s.pitch, crouched: s.crouched, alive, weapon });
+    buf.push({
+      t: serverTime, x: s.x, y: s.y, z: s.z, yaw: s.yaw, pitch: s.pitch, vx: s.vx, vy: s.vy, vz: s.vz,
+      crouched: s.crouched, onGround: s.onGround, alive, weapon,
+    });
     if (buf.length > 64) buf.shift();
   }
 
   /** Pose everyone at `renderTime` (server clock). Players no longer in `roster` are removed. */
-  update(renderTime: number, roster: Map<number, LobbyPlayer>, selfId: number, dt: number): void {
+  update(
+    renderTime: number, roster: Map<number, LobbyPlayer>, selfId: number, dt: number,
+    onPose?: (id: number, s: Sample) => void,
+  ): void {
     for (const id of [...this.views.keys()]) {
       if (!roster.has(id) || id === selfId) this.remove(id);
     }
@@ -155,8 +170,15 @@ export class Remotes {
         this.scene.add(view.root);
       }
       view.setIdentity(info.name, info.team);
-      view.pose(sampleAt(buf, renderTime), dt);
+      const pose = sampleAt(buf, renderTime);
+      view.pose(pose, dt);
+      if (pose.alive) onPose?.(id, pose);
     }
+  }
+
+  /** Forget per-player state for someone who left (used by the sound code). */
+  ids(): number[] {
+    return [...this.views.keys()];
   }
 
   flash(id: number): void {
@@ -194,7 +216,8 @@ export function sampleAt(buf: Sample[], t: number): Sample {
     if (t >= a.t && t <= b.t) {
       const k = b.t === a.t ? 0 : (t - a.t) / (b.t - a.t);
       return {
-        t, crouched: a.crouched, alive: b.alive, weapon: b.weapon,
+        t, crouched: a.crouched, onGround: a.onGround, alive: b.alive, weapon: b.weapon,
+        vx: a.vx + (b.vx - a.vx) * k, vy: a.vy + (b.vy - a.vy) * k, vz: a.vz + (b.vz - a.vz) * k,
         x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, z: a.z + (b.z - a.z) * k,
         yaw: a.yaw + (b.yaw - a.yaw) * k, pitch: a.pitch + (b.pitch - a.pitch) * k,
       };

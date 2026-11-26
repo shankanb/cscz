@@ -20,7 +20,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.autoClear = false; // the view model is drawn in a second pass over the world
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
-buildMapScene(scene, map);
+const { sky } = buildMapScene(scene, map);
 // 90 degree horizontal FOV at 4:3 (classic) => ~73.7 vertical; widescreen gets Hor+.
 const V_FOV = (2 * Math.atan(Math.tan((90 * Math.PI) / 360) / (4 / 3)) * 180) / Math.PI;
 const camera = new THREE.PerspectiveCamera(V_FOV, 1, 1, 20000);
@@ -68,8 +68,28 @@ const input = new Input(renderer.domElement, (locked) => {
 overlay.addEventListener('click', (e) => {
   if ((e.target as HTMLElement).closest('.settings, button')) return;
   sfx.unlock(); // audio may only start after a user gesture
+  sfx.startAmbient();
   input.requestLock();
 });
+
+// Sound volume (0-100), saved in localStorage.
+const VOL_KEY = 'defuse-zero.volume';
+const volRanges = [...document.querySelectorAll<HTMLInputElement>('.vol-range')];
+const volLabels = [...document.querySelectorAll<HTMLElement>('.vol-val')];
+function setVolume(percent: number, save: boolean) {
+  if (!Number.isFinite(percent)) return;
+  const p = Math.min(100, Math.max(0, Math.round(percent)));
+  sfx.setVolume(p / 100);
+  for (const el of volRanges) el.value = String(p);
+  for (const el of volLabels) el.textContent = `${p}%`;
+  if (save) {
+    try { localStorage.setItem(VOL_KEY, String(p)); } catch { /* storage unavailable */ }
+  }
+}
+let savedVol = NaN;
+try { savedVol = parseFloat(localStorage.getItem(VOL_KEY) ?? ''); } catch { /* ignore */ }
+setVolume(Number.isFinite(savedVol) ? savedVol : 60, false);
+for (const el of volRanges) el.addEventListener('input', () => setVolume(parseFloat(el.value), true));
 
 // Mouse sensitivity (Source scale: 0.022 deg per count * sens), saved in localStorage.
 const SENS_KEY = 'defuse-zero.sensitivity';
@@ -107,6 +127,7 @@ function startGame(mode: 'sandbox' | 'mp') {
 function stopGame() {
   game?.dispose();
   game = null;
+  sfx.stopAmbient();
   if (document.pointerLockElement) document.exitPointerLock();
 }
 function leave() {
@@ -215,6 +236,7 @@ function renderFrame(now: number) {
   if (game) {
     game.update(dt);
     debugHud.textContent = showDebug ? game.debugText() + (net ? `\nhost  ${roster.get(hostId)?.name ?? '?'}   players ${roster.size}` : '') : '';
+    sky.position.copy(camera.position);
     renderer.render(scene, camera);
     if (game.ready) {
       renderer.clearDepth();
@@ -225,6 +247,7 @@ function renderFrame(now: number) {
     const t = now / 20000;
     camera.position.set(map.width / 2 + Math.cos(t) * 1500, 900, map.depth / 2 + Math.sin(t) * 1500);
     camera.lookAt(map.width / 2, 0, map.depth / 2);
+    sky.position.copy(camera.position);
     renderer.render(scene, camera);
   }
 }
@@ -236,5 +259,5 @@ requestAnimationFrame(frame);
 
 // Handy for debugging from the console / automated checks (renderFrame lets tests drive a frame by hand).
 (window as unknown as Record<string, unknown>).__game = {
-  map, world, input, camera, scene, vm, renderFrame, get game() { return game; }, get net() { return net; },
+  map, world, input, camera, scene, vm, sfx, renderFrame, get game() { return game; }, get net() { return net; },
 };

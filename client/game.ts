@@ -3,11 +3,13 @@ import type { World } from '../shared/collision';
 import { TICK_DT } from '../shared/constants';
 import { createSim, currentWeapon, giveWeapon, inaccuracy, unpackCombat, viewBasis, type StepEvents } from '../shared/combat';
 import type { MapDef } from '../shared/map';
+import { MOVE } from '../shared/constants';
 import { createPlayer, eyeHeight, horizontalSpeed } from '../shared/movement';
 import { MAX_CMDS_PER_MESSAGE, unpackPlayer, type LobbyPlayer, type ServerMsg, type WireCmd } from '../shared/protocol';
 import { rayWorld } from '../shared/raycast';
 import { NUM_SLOTS, PRIMARY_IDS, SLOT_PRIMARY, WEAPONS, WEAPON_LIST } from '../shared/weapons';
-import type { Sfx } from './audio';
+import { CENTER, type Sfx, type Spatial, type Surface } from './audio';
+import { Footsteps } from './footsteps';
 import type { Hud } from './hud';
 import type { Input } from './input';
 import type { Net } from './net';
@@ -32,6 +34,10 @@ export interface GameDeps {
 
 interface Tracer { line: THREE.Line; life: number }
 
+const SURFACE: Record<string, Surface> = { floor: 'sand', step: 'stone', wall: 'stone', crate: 'wood' };
+/** How far (units) each kind of sound carries. */
+const RANGE = { step: 1300, jump: 1100, shot: 3800, death: 2200 };
+
 /** One running match (multiplayer) or sandbox session. */
 export class Game {
   private predictor: Predictor | null = null;
@@ -49,6 +55,8 @@ export class Game {
   private srvOffset = 0;
   private haveClock = false;
   private wasAlive = true;
+  private readonly localSteps = new Footsteps();
+  private readonly remoteSteps = new Map<number, Footsteps>();
 
   constructor(private readonly d: GameDeps) {
     this.remotes = new Remotes(d.scene);
@@ -119,21 +127,16 @@ export class Game {
         const me = net?.id ?? -1;
         hud.killFeed(name(m.killer), name(m.victim), WEAPON_LIST[m.weapon]?.name ?? '?', m.head, m.killer === me || m.victim === me);
         if (m.victim === me) hud.setDeadText(`Killed by ${name(m.killer)} - respawning...`);
+        else {
+          const pos = this.remotes.positionOf(m.victim);
+          if (pos) sfx.death(this.spatial(pos.x, pos.y + 40, pos.z, RANGE.death));
+        }
         break;
       }
       case 'shot': {
         this.remotes.flash(m.id);
         const pos = this.remotes.positionOf(m.id);
-        if (pos) {
-          const cam = this.d.camera.position;
-          const dx = pos.x - cam.x, dz = pos.z - cam.z;
-          const dist = Math.hypot(dx, dz);
-          const gain = Math.max(0, 1 - dist / 3500);
-          // pan: component of the offset along the camera's right vector
-          const yaw = this.d.input.yaw;
-          const pan = dist < 1 ? 0 : (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / dist;
-          sfx.shot(m.weapon, gain * gain, pan);
-        }
+        if (pos) sfx.shot(m.weapon, this.spatial(pos.x, pos.y + 60, pos.z, RANGE.shot));
         break;
       }
       default:
@@ -160,6 +163,7 @@ export class Game {
       const { wire, events } = pr.localTick(cmd, net !== null);
       if (net) this.outgoing.push(wire);
       this.localEffects(events);
+      this.localMovementSounds();
       this.acc -= TICK_DT;
       this.tick++;
     }
@@ -190,13 +194,59 @@ export class Game {
     vm.update(dt, horizontalSpeed(sim.move), sim.move.onGround, reload01, draw01, c.alive && !c.scoped);
     const gap = (inaccuracy(sim, w) * (window.innerHeight / 2)) / Math.tan((this.fov * Math.PI) / 360);
     hud.update(c, gap + 4);
-    if (this.wasAlive && !c.alive) sfx.hurt();
+    if (this.wasAlive && !c.alive) sfx.death();
     this.wasAlive = c.alive;
 
     this.updateTracers(dt);
     if (net && this.haveClock) {
-      this.remotes.update(this.serverNow() - INTERP_DELAY, this.d.roster, net.id, dt);
+      this.remotes.update(this.serverNow() - INTERP_DELAY, this.d.roster, net.id, dt, (id, s) => this.remoteMovementSounds(id, s, dt));
+      for (const id of [...this.remoteSteps.keys()]) if (!this.remotes.ids().includes(id)) this.remoteSteps.delete(id);
     }
+  }
+
+  /** Listener-relative position of a sound: distance falloff, stereo pan and wall muffling. */
+  private spatial(x: number, y: number, z: number, range: number): Spatial {
+    const cam = this.d.camera.position;
+    const dx = x - cam.x, dy = y - cam.y, dz = z - cam.z;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist >= range) return { gain: 0, pan: 0, muffle: false };
+    const falloff = 1 - dist / range;
+    const yaw = this.d.input.yaw;
+    const flat = Math.hypot(dx, dz);
+    const pan = flat < 1 ? 0 : (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / flat;
+    const dir = { x: dx / dist, y: dy / dist, z: dz / dist };
+    const muffle = dist > 40 && rayWorld(this.d.world, { x: cam.x, y: cam.y, z: cam.z }, dir, dist) < dist - 6;
+    return { gain: falloff * falloff, pan, muffle };
+  }
+
+  private surfaceUnder(x: number, y: number, z: number): Surface {
+    return SURFACE[this.d.world.surfaceAt(x, y, z, MOVE.halfWidth) ?? 'floor'] ?? 'sand';
+  }
+
+  private localMovementSounds(): void {
+    const sim = this.predictor!.sim;
+    if (!sim.combat.alive) return;
+    const p = sim.move;
+    const ev = this.localSteps.update(
+      { onGround: p.onGround, speed: horizontalSpeed(p), vy: p.vy, runSpeed: MOVE.maxSpeed * currentWeapon(sim.combat).speed },
+      TICK_DT,
+    );
+    const sfx = this.d.sfx;
+    if (ev.step) sfx.footstep(this.surfaceUnder(p.x, p.y, p.z), { ...CENTER, gain: 0.55 });
+    if (ev.jump) sfx.jump({ ...CENTER, gain: 0.7 });
+    if (ev.land > 0) sfx.land(ev.land, this.surfaceUnder(p.x, p.y, p.z), { ...CENTER, gain: 0.8 });
+  }
+
+  private remoteMovementSounds(id: number, s: { x: number; y: number; z: number; vx: number; vy: number; vz: number; onGround: boolean; weapon: number }, dt: number): void {
+    let fs = this.remoteSteps.get(id);
+    if (!fs) this.remoteSteps.set(id, (fs = new Footsteps()));
+    const w = WEAPON_LIST[s.weapon] ?? WEAPON_LIST[0]!;
+    const ev = fs.update({ onGround: s.onGround, speed: Math.hypot(s.vx, s.vz), vy: s.vy, runSpeed: MOVE.maxSpeed * w.speed }, dt);
+    if (!ev.step && !ev.jump && ev.land === 0) return;
+    const sfx = this.d.sfx;
+    if (ev.step) sfx.footstep(this.surfaceUnder(s.x, s.y, s.z), this.spatial(s.x, s.y + 10, s.z, RANGE.step));
+    if (ev.jump) sfx.jump(this.spatial(s.x, s.y + 30, s.z, RANGE.jump));
+    if (ev.land > 0) sfx.land(ev.land, this.surfaceUnder(s.x, s.y, s.z), this.spatial(s.x, s.y + 10, s.z, RANGE.step));
   }
 
   private handleWeaponKeys(): void {
@@ -235,17 +285,20 @@ export class Game {
     for (const shot of ev.shots) {
       const w = currentWeapon(sim.combat);
       if (w.magSize > 0) vm.kick(w.id === 'sniper' || w.id === 'shotgun' ? 2 : 1);
-      sfx.shot(shot.weapon, 1, 0);
+      sfx.shot(shot.weapon, CENTER);
       const { f, r } = viewBasis(sim.move.yaw, sim.move.pitch);
       const from = new THREE.Vector3(shot.origin.x + r.x * 7 + f.x * 18, shot.origin.y - 6, shot.origin.z + r.z * 7 + f.z * 18);
+      let impacts = 0;
       for (const dir of shot.dirs.slice(0, 4)) {
         if (w.magSize === 0) break;
         const dist = Math.min(rayWorld(world, shot.origin, dir, 6000), 6000);
-        this.addTracer(from, new THREE.Vector3(shot.origin.x + dir.x * dist, shot.origin.y + dir.y * dist, shot.origin.z + dir.z * dist));
+        const end = new THREE.Vector3(shot.origin.x + dir.x * dist, shot.origin.y + dir.y * dist, shot.origin.z + dir.z * dist);
+        this.addTracer(from, end);
+        if (dist < 6000 && impacts++ < 2) sfx.impact(this.spatial(end.x, end.y, end.z, 1800)); // bullet hits a wall
       }
     }
     if (ev.dryFire) sfx.dryFire();
-    if (ev.reloadStarted) sfx.reload();
+    if (ev.reloadStarted) sfx.reload(currentWeapon(sim.combat).id, currentWeapon(sim.combat).reloadTicks * TICK_DT);
     if (ev.switched) sfx.draw();
   }
 

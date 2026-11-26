@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WEAPON_LIST } from '../shared/weapons';
+import { getTextures } from './textures';
 
 /** First-person weapon model, drawn in its own scene on top of the world (never clips into walls). */
 export class ViewModel {
@@ -38,7 +39,8 @@ export class ViewModel {
     const def = WEAPON_LIST[index];
     if (!def) return;
     const [w, h, len] = def.size;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, len), new THREE.MeshLambertMaterial({ color: def.color }));
+    const metal = getTextures().metal;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, len), new THREE.MeshLambertMaterial({ color: def.color, map: metal }));
     body.position.z = -len / 2;
     const hand = new THREE.Mesh(new THREE.BoxGeometry(w + 2, h + 1, 7), new THREE.MeshLambertMaterial({ color: 0xd9b48f }));
     hand.position.set(0, -h * 0.4, -len * 0.45);

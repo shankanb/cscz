@@ -36,6 +36,15 @@ npm run build
 
 WASD move, mouse look, Space jump, Ctrl/C crouch, Shift walk, left click fire, right click scope (sniper), R reload, 1/2/3 primary/pistol/knife, Q last weapon, wheel cycle, F3 debug HUD. Temporary dev keys until the buy menu: G cycles the primary weapon, K respawns in sandbox.
 
+## Sound and textures
+
+Everything is generated in code, so there are no asset files and no licensing questions.
+
+- `client/audio.ts` synthesises all sounds with WebAudio: per-weapon shots (plus pump/bolt cycling), reload sequences, footsteps that differ on sand/stone/wood, jumps and landings scaled by fall speed, bullet impacts, hurt/death, hit ticks and a wind ambience. Sounds are positional: distance falloff, stereo pan, and muffled when a wall is in the way.
+- `client/footsteps.ts` turns movement into step/jump/land events for the local player (every sim tick) and remote players (from snapshots). Walking (Shift) and crouching are silent, like classic tactical shooters.
+- `client/textures.ts` draws the textures: sandstone brick, paving, stone blocks, wooden crates, brushed metal, fabric, a sky dome. `client/uvtile.ts` maps them in world space so patterns are continuous across boxes.
+- A volume slider (saved in the browser) is in the start screen and pause menu.
+
 ## Combat design
 
 - Weapons are data in `shared/weapons.ts` (damage, rate, spread, recoil, speed...), easy to retune.
