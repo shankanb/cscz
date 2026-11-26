@@ -1,0 +1,30 @@
+{
+  "name": "cscz",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Browser tactical shooter (bomb defusal) with LAN multiplayer and sandbox mode",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config vite.config.ts",
+    "server": "tsx server/index.ts",
+    "host": "npm run build && tsx server/index.ts",
+    "lan:on": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lan-firewall.ps1 on",
+    "lan:off": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lan-firewall.ps1 off",
+    "lan:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/lan-firewall.ps1 status",
+    "build": "tsc --noEmit && vite build --config vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "three": "^0.187.0",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

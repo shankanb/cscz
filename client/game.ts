@@ -1,0 +1,308 @@
+import * as THREE from 'three';
+import type { World } from '../shared/collision';
+import { TICK_DT } from '../shared/constants';
+import { createSim, currentWeapon, giveWeapon, inaccuracy, unpackCombat, viewBasis, type StepEvents } from '../shared/combat';
+import type { MapDef } from '../shared/map';
+import { createPlayer, eyeHeight, horizontalSpeed } from '../shared/movement';
+import { MAX_CMDS_PER_MESSAGE, unpackPlayer, type LobbyPlayer, type ServerMsg, type WireCmd } from '../shared/protocol';
+import { rayWorld } from '../shared/raycast';
+import { NUM_SLOTS, PRIMARY_IDS, SLOT_PRIMARY, WEAPONS, WEAPON_LIST } from '../shared/weapons';
+import type { Sfx } from './audio';
+import type { Hud } from './hud';
+import type { Input } from './input';
+import type { Net } from './net';
+import { Predictor } from './prediction';
+import { INTERP_DELAY, Remotes } from './remotes';
+import type { ViewModel } from './viewmodel';
+
+export interface GameDeps {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  world: World;
+  map: MapDef;
+  input: Input;
+  /** null => sandbox (purely local simulation, same code path minus the network). */
+  net: Net | null;
+  roster: Map<number, LobbyPlayer>;
+  hud: Hud;
+  sfx: Sfx;
+  vm: ViewModel;
+  baseFov: number;
+}
+
+interface Tracer { line: THREE.Line; life: number }
+
+/** One running match (multiplayer) or sandbox session. */
+export class Game {
+  private predictor: Predictor | null = null;
+  private readonly remotes: Remotes;
+  private acc = 0;
+  private tick = 0;
+  private eye = 64;
+  private outgoing: WireCmd[] = [];
+  private lastErr = 0;
+  private lastSlot = 0;
+  private fov: number;
+  private tracers: Tracer[] = [];
+  private primaryIdx = 1; // dev cycle position in PRIMARY_IDS (rifle)
+  // server clock estimate: serverTime ~ performance.now()/1000 + srvOffset
+  private srvOffset = 0;
+  private haveClock = false;
+  private wasAlive = true;
+
+  constructor(private readonly d: GameDeps) {
+    this.remotes = new Remotes(d.scene);
+    this.fov = d.baseFov;
+    d.hud.reset();
+    if (!d.net) {
+      const s = d.map.spawns.T[0]!;
+      this.start(createSim(createPlayer(s.x, s.y, s.z, s.yaw)));
+    }
+  }
+
+  get ready(): boolean {
+    return this.predictor !== null;
+  }
+
+  private start(sim: ReturnType<typeof createSim>): void {
+    this.predictor = new Predictor(this.d.world, sim);
+    this.d.input.yaw = sim.move.yaw;
+    this.d.input.pitch = 0;
+    this.d.input.slot = sim.combat.current;
+    this.d.input.scopeWanted = false;
+    this.lastSlot = sim.combat.current;
+  }
+
+  /** Server clock in seconds (only meaningful once a snapshot arrived). */
+  private serverNow(): number {
+    return performance.now() / 1000 + this.srvOffset;
+  }
+
+  /** Handle a snapshot from the server. */
+  onSnapshot(m: Extract<ServerMsg, { t: 'snap' }>): void {
+    const serverTime = m.tick * TICK_DT;
+    const off = serverTime - performance.now() / 1000;
+    this.srvOffset = this.haveClock ? this.srvOffset + (off - this.srvOffset) * 0.1 : off;
+    this.haveClock = true;
+
+    const selfId = this.d.net?.id ?? 0;
+    const combat = m.self ? unpackCombat(m.self) : null;
+    for (const packed of m.players) {
+      const { id, state, alive, weapon } = unpackPlayer(packed);
+      if (id === selfId) {
+        if (!combat) continue;
+        if (!this.predictor) {
+          this.start({ move: state, combat });
+        } else {
+          this.lastErr = this.predictor.reconcile(state, combat, m.ack);
+        }
+      } else {
+        this.remotes.push(id, serverTime, state, alive, weapon);
+      }
+    }
+  }
+
+  /** Combat events from the server. */
+  onEvent(m: ServerMsg): void {
+    const { hud, sfx, roster, net } = this.d;
+    const name = (id: number) => roster.get(id)?.name ?? '?';
+    switch (m.t) {
+      case 'hit':
+        hud.hitMarker(m.kill, m.head);
+        sfx.hit(m.head, m.kill);
+        break;
+      case 'hurt':
+        hud.hurt();
+        sfx.hurt();
+        break;
+      case 'kill': {
+        const me = net?.id ?? -1;
+        hud.killFeed(name(m.killer), name(m.victim), WEAPON_LIST[m.weapon]?.name ?? '?', m.head, m.killer === me || m.victim === me);
+        if (m.victim === me) hud.setDeadText(`Killed by ${name(m.killer)} - respawning...`);
+        break;
+      }
+      case 'shot': {
+        this.remotes.flash(m.id);
+        const pos = this.remotes.positionOf(m.id);
+        if (pos) {
+          const cam = this.d.camera.position;
+          const dx = pos.x - cam.x, dz = pos.z - cam.z;
+          const dist = Math.hypot(dx, dz);
+          const gain = Math.max(0, 1 - dist / 3500);
+          // pan: component of the offset along the camera's right vector
+          const yaw = this.d.input.yaw;
+          const pan = dist < 1 ? 0 : (dx * Math.cos(yaw) - dz * Math.sin(yaw)) / dist;
+          sfx.shot(m.weapon, gain * gain, pan);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  /** Advance the simulation by `dt` real seconds and position the camera / view model. */
+  update(dt: number): void {
+    const { input, net, camera, hud, vm, sfx } = this.d;
+    const pr = this.predictor;
+    if (!pr) return;
+    const sim = pr.sim;
+    const c = sim.combat;
+
+    this.handleWeaponKeys();
+    if (!currentWeapon(c).scope) input.scopeWanted = false;
+    if (input.consume('KeyK') && !net) this.respawnLocal();
+
+    this.acc += dt;
+    while (this.acc >= TICK_DT) {
+      const cmd = input.sample();
+      cmd.viewTick = this.haveClock ? Math.round(((this.serverNow() - INTERP_DELAY) / TICK_DT) * 100) / 100 : 0;
+      const { wire, events } = pr.localTick(cmd, net !== null);
+      if (net) this.outgoing.push(wire);
+      this.localEffects(events);
+      this.acc -= TICK_DT;
+      this.tick++;
+    }
+    if (net) {
+      while (this.outgoing.length) net.send({ t: 'cmds', cmds: this.outgoing.splice(0, MAX_CMDS_PER_MESSAGE) });
+    }
+
+    pr.decay(dt);
+    const pos = pr.renderPos(this.acc / TICK_DT);
+    const w = currentWeapon(c);
+    this.eye += ((c.alive ? eyeHeight(sim.move) : 14) - this.eye) * Math.min(1, dt * (c.alive ? 18 : 6));
+    camera.position.set(pos.x, pos.y + this.eye, pos.z);
+    camera.rotation.set(input.pitch + c.punchPitch, input.yaw + c.punchYaw, 0);
+
+    // zoom
+    const targetFov = c.scoped && w.scope ? w.scope.fov : this.d.baseFov;
+    this.fov += (targetFov - this.fov) * Math.min(1, dt * 18);
+    if (Math.abs(camera.fov - this.fov) > 0.01) {
+      camera.fov = this.fov;
+      camera.updateProjectionMatrix();
+    }
+    input.sensitivityScale = Math.tan((this.fov * Math.PI) / 360) / Math.tan((this.d.baseFov * Math.PI) / 360);
+
+    // view model + HUD
+    vm.setWeapon(w.index);
+    const reload01 = c.reload > 0 ? 1 - c.reload / w.reloadTicks : 1;
+    const draw01 = c.draw > 0 && w.drawTicks > 0 ? 1 - c.draw / w.drawTicks : 1;
+    vm.update(dt, horizontalSpeed(sim.move), sim.move.onGround, reload01, draw01, c.alive && !c.scoped);
+    const gap = (inaccuracy(sim, w) * (window.innerHeight / 2)) / Math.tan((this.fov * Math.PI) / 360);
+    hud.update(c, gap + 4);
+    if (this.wasAlive && !c.alive) sfx.hurt();
+    this.wasAlive = c.alive;
+
+    this.updateTracers(dt);
+    if (net && this.haveClock) {
+      this.remotes.update(this.serverNow() - INTERP_DELAY, this.d.roster, net.id, dt);
+    }
+  }
+
+  private handleWeaponKeys(): void {
+    const { input } = this.d;
+    const c = this.predictor!.combat;
+    const owned = (i: number) => c.slots[i]!.weapon >= 0;
+    const pick = (i: number) => {
+      if (i === input.slot || !owned(i)) return;
+      this.lastSlot = input.slot;
+      input.slot = i;
+      input.scopeWanted = false;
+    };
+    for (let i = 0; i < NUM_SLOTS; i++) if (input.consume(`Digit${i + 1}`)) pick(i);
+    if (input.consume('KeyQ')) pick(this.lastSlot);
+    const wheel = input.takeWheel();
+    if (wheel !== 0) {
+      for (let step = 1; step <= NUM_SLOTS; step++) {
+        const i = (((input.slot + wheel * step) % NUM_SLOTS) + NUM_SLOTS) % NUM_SLOTS;
+        if (owned(i)) { pick(i); break; }
+      }
+    }
+    // Dev helper until the buy menu (milestone 4): G cycles the primary weapon with full ammo.
+    if (input.consume('KeyG')) {
+      this.primaryIdx = (this.primaryIdx + 1) % PRIMARY_IDS.length;
+      const id = PRIMARY_IDS[this.primaryIdx]!;
+      if (this.d.net) this.d.net.send({ t: 'primary', weapon: WEAPONS[id].index });
+      else giveWeapon(c, id);
+      input.slot = SLOT_PRIMARY;
+      input.scopeWanted = false;
+    }
+  }
+
+  private localEffects(ev: StepEvents): void {
+    const { vm, sfx, world } = this.d;
+    const sim = this.predictor!.sim;
+    for (const shot of ev.shots) {
+      const w = currentWeapon(sim.combat);
+      if (w.magSize > 0) vm.kick(w.id === 'sniper' || w.id === 'shotgun' ? 2 : 1);
+      sfx.shot(shot.weapon, 1, 0);
+      const { f, r } = viewBasis(sim.move.yaw, sim.move.pitch);
+      const from = new THREE.Vector3(shot.origin.x + r.x * 7 + f.x * 18, shot.origin.y - 6, shot.origin.z + r.z * 7 + f.z * 18);
+      for (const dir of shot.dirs.slice(0, 4)) {
+        if (w.magSize === 0) break;
+        const dist = Math.min(rayWorld(world, shot.origin, dir, 6000), 6000);
+        this.addTracer(from, new THREE.Vector3(shot.origin.x + dir.x * dist, shot.origin.y + dir.y * dist, shot.origin.z + dir.z * dist));
+      }
+    }
+    if (ev.dryFire) sfx.dryFire();
+    if (ev.reloadStarted) sfx.reload();
+    if (ev.switched) sfx.draw();
+  }
+
+  private addTracer(a: THREE.Vector3, b: THREE.Vector3): void {
+    const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xfff0a0, transparent: true, opacity: 0.9 }));
+    this.d.scene.add(line);
+    this.tracers.push({ line, life: 0.07 });
+  }
+
+  private updateTracers(dt: number): void {
+    for (const t of this.tracers) {
+      t.life -= dt;
+      (t.line.material as THREE.LineBasicMaterial).opacity = Math.max(0, t.life / 0.07);
+    }
+    this.tracers = this.tracers.filter((t) => {
+      if (t.life > 0) return true;
+      this.d.scene.remove(t.line);
+      t.line.geometry.dispose();
+      (t.line.material as THREE.Material).dispose();
+      return false;
+    });
+  }
+
+  private respawnLocal(): void {
+    const s = this.d.map.spawns.T[0]!;
+    this.start(createSim(createPlayer(s.x, s.y, s.z, s.yaw)));
+  }
+
+  debugText(): string {
+    const pr = this.predictor;
+    if (!pr) return 'waiting for server...';
+    const p = pr.player, c = pr.combat;
+    const w = currentWeapon(c);
+    const net = this.d.net;
+    const lines = [
+      `speed ${horizontalSpeed(p).toFixed(0).padStart(3)} u/s   ${p.onGround ? 'ground' : 'air   '}${p.crouched ? '  crouched' : ''}`,
+      `pos   ${p.x.toFixed(0)}, ${p.y.toFixed(0)}, ${p.z.toFixed(0)}   tick ${this.tick}`,
+      `gun   ${w.name}  cooldown ${c.cooldown}  spray ${c.shots}  spread ${inaccuracy(pr.sim, w).toFixed(4)}  punch ${(c.punchPitch * 57.3).toFixed(2)}°`,
+    ];
+    lines.push(net
+      ? `net   ping ${net.rtt.toFixed(0)} ms   unacked ${pr.pending.length}   correction ${this.lastErr.toFixed(2)}u   interp ${INTERP_DELAY * 1000}ms`
+      : 'mode  sandbox (local simulation)');
+    return lines.join('\n');
+  }
+
+  dispose(): void {
+    this.remotes.clear();
+    for (const t of this.tracers) {
+      this.d.scene.remove(t.line);
+      t.line.geometry.dispose();
+      (t.line.material as THREE.Material).dispose();
+    }
+    this.tracers = [];
+    this.d.camera.fov = this.d.baseFov;
+    this.d.camera.updateProjectionMatrix();
+    this.d.input.sensitivityScale = 1;
+    this.d.hud.reset();
+  }
+}

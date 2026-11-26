@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Defuse Zero</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: Consolas, "Courier New", monospace; color: #fff; }
+    [hidden] { display: none !important; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #crosshair { position: fixed; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; }
+    #crosshair i { position: absolute; background: #3f3; box-shadow: 0 0 2px #000; }
+    #crosshair { --gap: 6px; }
+    #crosshair i:nth-child(1) { left: -1px; top: calc(var(--gap) * -1 - 7px); width: 2px; height: 7px; }
+    #crosshair i:nth-child(2) { left: -1px; top: var(--gap); width: 2px; height: 7px; }
+    #crosshair i:nth-child(3) { left: calc(var(--gap) * -1 - 7px); top: -1px; width: 7px; height: 2px; }
+    #crosshair i:nth-child(4) { left: var(--gap); top: -1px; width: 7px; height: 2px; }
+    #hp, #ammo, #slots { position: fixed; bottom: 18px; font-size: 26px; font-weight: bold; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; }
+    #hp { left: 24px; font-size: 34px; }
+    #ammo { right: 24px; }
+    #slots { left: 50%; transform: translateX(-50%); font-size: 14px; font-weight: normal; display: flex; gap: 14px; bottom: 14px; }
+    #slots span { opacity: .55; } #slots span.on { opacity: 1; color: #ffd86b; }
+    #killfeed { position: fixed; top: 12px; right: 14px; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; font-size: 14px; pointer-events: none; }
+    #killfeed div { background: rgba(0,0,0,.55); padding: 3px 8px; border-radius: 3px; }
+    #killfeed div.me { outline: 1px solid #e55; }
+    #hitmarker { position: fixed; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; pointer-events: none;
+      background: linear-gradient(45deg, transparent 45%, #fff 45%, #fff 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, #fff 45%, #fff 55%, transparent 55%); }
+    #hitmarker.head { filter: drop-shadow(0 0 3px #fa0); } #hitmarker.kill { filter: drop-shadow(0 0 4px #f33); transform: scale(1.5); }
+    #vignette { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .15s; box-shadow: inset 0 0 160px 40px rgba(220,0,0,.7); }
+    #deadmsg { position: fixed; top: 38%; left: 50%; transform: translateX(-50%); font-size: 28px; font-weight: bold; text-shadow: 0 0 6px #000; pointer-events: none; text-align: center; }
+    #scope { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle at center, transparent 0, transparent 34vh, #000 34.4vh); }
+    #scope::before, #scope::after { content: ''; position: absolute; background: #000; }
+    #scope::before { left: 0; right: 0; top: 50%; height: 1px; }
+    #scope::after { top: 0; bottom: 0; left: 50%; width: 1px; }
+    #hud { position: fixed; left: 12px; top: 10px; font-size: 13px; line-height: 1.5; text-shadow: 0 0 3px #000; white-space: pre; pointer-events: none; }
+    #notice { position: fixed; top: 14%; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.7); padding: 8px 16px; border-radius: 6px; font-size: 15px; pointer-events: none; }
+    .screen { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.78); text-align: center; }
+    #overlay { cursor: pointer; background: rgba(0, 0, 0, 0.72); }
+    .screen h1 { margin: 0 0 8px; font-size: 34px; letter-spacing: 3px; }
+    .screen h2 { margin: 0 0 14px; letter-spacing: 2px; }
+    .screen p { margin: 4px 0; color: #ccc; }
+    .keys { margin-top: 16px; color: #9c9; font-size: 14px; line-height: 1.7; }
+    .row { display: flex; gap: 10px; margin: 10px 0; justify-content: center; }
+    button { background: #2c4a2c; color: #fff; border: 1px solid #5a8a5a; padding: 8px 18px; font: inherit; font-size: 15px; cursor: pointer; border-radius: 4px; }
+    button:hover:not(:disabled) { background: #3a6a3a; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+    input[type=text] { background: #222; color: #fff; border: 1px solid #555; padding: 8px 10px; font: inherit; font-size: 16px; width: 220px; text-align: center; border-radius: 4px; }
+    .settings { margin-top: 18px; padding: 10px 16px; background: rgba(255,255,255,0.08); border-radius: 6px; cursor: default; font-size: 14px; }
+    .settings label { display: flex; align-items: center; gap: 10px; }
+    .settings input[type=range] { width: 200px; }
+    .settings input[type=number] { width: 60px; background: #222; color: #fff; border: 1px solid #555; padding: 2px 4px; font: inherit; }
+    .err { color: #f88 !important; min-height: 1.3em; }
+    .teams { display: flex; gap: 24px; margin: 8px 0; }
+    .team { width: 260px; background: rgba(255,255,255,.07); border-radius: 6px; padding: 10px; text-align: left; }
+    .team h3 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; }
+    .team.T h3 { color: #f0a050; } .team.CT h3 { color: #6aa5f0; }
+    .team ul { list-style: none; margin: 0 0 10px; padding: 0; min-height: 110px; font-size: 14px; }
+    .team li { display: flex; justify-content: space-between; padding: 2px 4px; }
+    .team li.me { background: rgba(255,255,255,.14); }
+    .team li small { color: #999; }
+    .team button { width: 100%; }
+    #invite { color: #9c9; }
+  </style>
+</head>
+<body>
+  <div id="crosshair" hidden><i></i><i></i><i></i><i></i></div>
+  <div id="hud"></div>
+  <div id="gamehud" hidden>
+    <div id="hp"></div>
+    <div id="slots"></div>
+    <div id="ammo"></div>
+    <div id="killfeed"></div>
+    <div id="hitmarker" hidden></div>
+    <div id="vignette"></div>
+    <div id="deadmsg" hidden>You died - respawning...</div>
+    <div id="scope" hidden></div>
+  </div>
+  <div id="notice" hidden></div>
+
+  <div id="menu" class="screen">
+    <h1>DEFUSE ZERO</h1>
+    <p>Tactical bomb-defusal shooter &mdash; LAN multiplayer</p>
+    <div class="row"><input id="name" type="text" maxlength="16" placeholder="Your name" autocomplete="off" /></div>
+    <div class="row">
+      <button id="btn-join">Join LAN game</button>
+      <button id="btn-sandbox">Sandbox</button>
+    </div>
+    <p id="menu-msg" class="err"></p>
+    <div class="settings">
+      <label>Mouse sensitivity
+        <input class="sens-range" type="range" min="0.1" max="10" step="0.05" />
+        <input class="sens-num" type="number" min="0.1" max="10" step="0.05" />
+      </label>
+    </div>
+  </div>
+
+  <div id="lobby" class="screen" hidden>
+    <h2>LOBBY</h2>
+    <p id="invite"></p>
+    <div class="teams">
+      <div class="team T"><h3>Terrorists <span id="count-T"></span></h3><ul id="list-T"></ul><button id="join-T">Join T</button></div>
+      <div class="team CT"><h3>Counter-Terrorists <span id="count-CT"></span></h3><ul id="list-CT"></ul><button id="join-CT">Join CT</button></div>
+    </div>
+    <p id="lobby-status"></p>
+    <div class="row">
+      <button id="btn-start">Start match</button>
+      <button id="btn-leave">Leave</button>
+    </div>
+  </div>
+
+  <div id="overlay" class="screen" hidden>
+    <h1>DEFUSE ZERO</h1>
+    <p><b>Click to play</b></p>
+    <div class="settings">
+      <label>Mouse sensitivity
+        <input class="sens-range" type="range" min="0.1" max="10" step="0.05" />
+        <input class="sens-num" type="number" min="0.1" max="10" step="0.05" />
+      </label>
+    </div>
+    <div class="keys">
+      WASD move &nbsp;&middot;&nbsp; Mouse look &nbsp;&middot;&nbsp; Space jump &nbsp;&middot;&nbsp; Ctrl / C crouch &nbsp;&middot;&nbsp; Shift walk<br />
+      Left click fire &nbsp;&middot;&nbsp; Right click scope (sniper) &nbsp;&middot;&nbsp; R reload<br />
+      1 primary &nbsp;&middot;&nbsp; 2 pistol &nbsp;&middot;&nbsp; 3 knife &nbsp;&middot;&nbsp; Q last weapon &nbsp;&middot;&nbsp; wheel cycle<br />
+      G cycle primary (temporary, until the buy menu) &nbsp;&middot;&nbsp; K respawn (sandbox)<br />
+      F3 debug HUD &nbsp;&middot;&nbsp; Esc release mouse
+    </div>
+    <div class="row"><button id="btn-quit">Leave match</button></div>
+  </div>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>

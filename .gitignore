@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.log
+scripts/.lan-firewall-state.json
+.claude/
