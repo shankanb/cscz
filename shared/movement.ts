@@ -24,6 +24,7 @@ export interface UserCmd {
   fire: boolean;
   reload: boolean;
   scope: boolean; // scope wanted (only honoured by scoped weapons)
+  use: boolean; // plant / defuse key held
   slot: number; // wanted inventory slot: 0 primary, 1 secondary, 2 melee
   /** Server time (in ticks) the shooter was seeing when this command was made; used for lag compensation. */
   viewTick: number;
@@ -36,7 +37,7 @@ export function createPlayer(x = 0, y = 0, z = 0, yaw = 0): PlayerState {
 export function emptyCmd(yaw = 0, pitch = 0): UserCmd {
   return {
     forward: 0, side: 0, yaw, pitch, jump: false, crouch: false, walk: false,
-    fire: false, reload: false, scope: false, slot: 0, viewTick: 0,
+    fire: false, reload: false, scope: false, use: false, slot: 0, viewTick: 0,
   };
 }
 

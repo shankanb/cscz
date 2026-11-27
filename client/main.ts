@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { World } from '../shared/collision';
 import { createMap } from '../shared/map';
+import { SETTING_LABELS, SETTING_LIMITS, type MatchSettings } from '../shared/match';
 import { MAX_PER_TEAM, type LobbyPlayer, type ServerMsg, type Team } from '../shared/protocol';
 import { Sfx } from './audio';
 import { Game } from './game';
@@ -161,6 +162,42 @@ function leave() {
   show('menu');
 }
 
+// ---- match settings form (the host edits; everyone sees; the server validates) ----
+const settingsBox = $('match-settings');
+const settingInputs = new Map<keyof MatchSettings, HTMLInputElement>();
+function buildSettingsForm() {
+  settingsBox.replaceChildren(Object.assign(document.createElement('h4'), { textContent: 'MATCH SETTINGS' }));
+  for (const { key, label } of SETTING_LABELS) {
+    const row = document.createElement('label');
+    const input = document.createElement('input');
+    if (key === 'friendlyFire' || key === 'swapSides') {
+      input.type = 'checkbox';
+    } else {
+      const [min, max, step] = SETTING_LIMITS[key];
+      Object.assign(input, { type: 'number', min: String(min), max: String(max), step: String(step) });
+    }
+    input.addEventListener('change', sendSettings);
+    settingInputs.set(key, input);
+    row.append(Object.assign(document.createElement('span'), { textContent: label }), input);
+    settingsBox.append(row);
+  }
+}
+function sendSettings() {
+  const out: Record<string, number | boolean> = {};
+  for (const [key, input] of settingInputs) out[key] = input.type === 'checkbox' ? input.checked : parseFloat(input.value);
+  net?.send({ t: 'settings', settings: out });
+}
+function showSettings(s: MatchSettings, isHost: boolean) {
+  for (const [key, input] of settingInputs) {
+    input.disabled = !isHost;
+    if (document.activeElement === input) continue; // do not fight the host while they type
+    const v = s[key];
+    if (input.type === 'checkbox') input.checked = v as boolean;
+    else input.value = String(v);
+  }
+}
+buildSettingsForm();
+
 // ---- lobby UI (textContent only: player names are untrusted) ----
 function renderLobby(m: Extract<ServerMsg, { t: 'lobby' }>) {
   const me = net?.id ?? 0;
@@ -187,6 +224,7 @@ function renderLobby(m: Extract<ServerMsg, { t: 'lobby' }>) {
   start.disabled = !m.canStart;
   $('lobby-status').textContent = isHost ? m.startReason || 'Ready - start when everyone has picked a team.' : 'Waiting for the host to start...';
   $('invite').textContent = `Others join at ${location.origin}`;
+  showSettings(m.settings, isHost);
 }
 
 function onServerMsg(m: ServerMsg) {
@@ -205,6 +243,9 @@ function onServerMsg(m: ServerMsg) {
       break;
     case 'snap':
       game?.onSnapshot(m);
+      break;
+    case 'match':
+      game?.onMatch(m);
       break;
     case 'shot':
     case 'hit':
@@ -256,7 +297,8 @@ function renderFrame(now: number) {
   last = now;
   if (input.consume('F3')) showDebug = !showDebug;
   renderer.clear();
-  if (game) {
+  // A player who joined mid-round has no body yet: they watch the orbiting map view until the next round.
+  if (game && game.ready) {
     game.update(dt);
     debugHud.textContent = showDebug ? game.debugText() + (net ? `\nhost  ${roster.get(hostId)?.name ?? '?'}   players ${roster.size}` : '') : '';
     sky.position.copy(camera.position);

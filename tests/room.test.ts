@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Room, type Conn } from '../server/room';
 import { TICK_DT } from '../shared/constants';
 import { createSim, stepSim } from '../shared/combat';
+import { DEFAULT_SETTINGS } from '../shared/match';
 import { createPlayer, emptyCmd } from '../shared/movement';
 import { MAX_PER_TEAM, packCmd, parseClientMsg, type ServerMsg, type Team } from '../shared/protocol';
 
@@ -18,7 +19,7 @@ class FakeConn implements Conn {
 
 function setup() {
   let clock = 0;
-  const room = new Room(() => clock);
+  const room = new Room(() => clock, { ...DEFAULT_SETTINGS, freezeTime: 0 }); // no freeze, so tests can move at once
   const advance = (ms: number) => { clock += ms; };
   const add = (name: string) => {
     const conn = new FakeConn();
@@ -93,7 +94,7 @@ test('server simulation equals local prediction for the same commands', () => {
   const a = add('Ann'), b = add('Bob');
   a.send({ t: 'start' });
   const sp = room.map.spawns.T[0]!;
-  const ref = createSim(createPlayer(sp.x, 0, sp.z, sp.yaw));
+  const ref = createSim(createPlayer(sp.x, 0, sp.z, sp.yaw), null); // a pistol-only start, like the server's
   const local = ref.move;
   const cmds = [];
   for (let i = 1; i <= 100; i++) {
@@ -152,7 +153,7 @@ test('parseClientMsg rejects garbage and clamps values', () => {
   assert.equal(parseClientMsg(JSON.stringify({ t: 'cmds', cmds: [[1, 0, 0, 0, 0, 0, 7, 0]] })), null, 'bad weapon slot');
   assert.equal(parseClientMsg(JSON.stringify({ t: 'cmds', cmds: Array(33).fill([1, 0, 0, 0, 0, 0, 0, 0]) })), null);
   const ok = parseClientMsg(JSON.stringify({ t: 'cmds', cmds: [[5, 99, -99, 1, 9, 255, 2, 12.5]] }));
-  assert.deepEqual(ok, { t: 'cmds', cmds: [[5, 1, -1, 1, Math.PI / 2, 63, 2, 12.5]] });
+  assert.deepEqual(ok, { t: 'cmds', cmds: [[5, 1, -1, 1, Math.PI / 2, 127, 2, 12.5]] });
   assert.equal(parseClientMsg(JSON.stringify({ t: 'primary', weapon: 'x' })), null);
   const join = parseClientMsg(JSON.stringify({ t: 'join', name: '  \u0007Evil\u0000Name that is far too long  ' }));
   assert.ok(join && join.t === 'join' && join.name.length <= 16 && !/[\u0000-\u001f]/.test(join.name));

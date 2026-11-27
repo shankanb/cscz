@@ -17,6 +17,29 @@
     #crosshair i:nth-child(4) { left: var(--gap); top: -1px; width: 7px; height: 2px; }
     #hp, #ammo, #slots { position: fixed; bottom: 18px; font-size: 26px; font-weight: bold; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; }
     #hp { left: 24px; font-size: 34px; }
+    #matchbar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 0; pointer-events: none; text-shadow: 0 0 4px #000; }
+    #matchbar .sc { min-width: 46px; text-align: center; font-size: 28px; font-weight: bold; padding: 4px 10px; background: rgba(0,0,0,.55); }
+    #matchbar .sc.t { color: #ffa040; border-radius: 6px 0 0 6px; } #matchbar .sc.ct { color: #6aa5f0; border-radius: 0 6px 6px 0; }
+    #timerbox { background: rgba(0,0,0,.7); padding: 2px 16px; text-align: center; min-width: 96px; }
+    #timer { font-size: 26px; font-weight: bold; } #timer.bomb { color: #ff4a3d; }
+    #roundinfo { font-size: 11px; color: #ccc; letter-spacing: 1px; text-transform: uppercase; }
+    #alive { position: absolute; top: 58px; left: 50%; transform: translateX(-50%); font-size: 12px; color: #ddd; white-space: nowrap; }
+    #prompt { position: fixed; left: 50%; bottom: 22%; transform: translateX(-50%); font-size: 19px; font-weight: bold; text-shadow: 0 0 5px #000, 0 0 2px #000; pointer-events: none; text-align: center; }
+    #progress { position: fixed; left: 50%; bottom: 17%; transform: translateX(-50%); width: 260px; height: 14px; background: rgba(0,0,0,.65); border: 1px solid #aaa; border-radius: 3px; pointer-events: none; }
+    #progress i { display: block; height: 100%; width: 0; background: #ffc83d; }
+    #banner { position: fixed; top: 24%; left: 50%; transform: translateX(-50%); padding: 12px 34px; font-size: 30px; font-weight: bold; letter-spacing: 2px; text-align: center; background: rgba(0,0,0,.65); border-radius: 6px; text-shadow: 0 0 6px #000; pointer-events: none; }
+    #banner.t { color: #ffa040; border: 2px solid #ffa040; } #banner.ct { color: #6aa5f0; border: 2px solid #6aa5f0; }
+    #banner small { display: block; font-size: 15px; color: #ddd; letter-spacing: 0; margin-top: 4px; font-weight: normal; }
+    #money { position: fixed; right: 24px; bottom: 60px; font-size: 22px; color: #7fe07f; font-weight: bold; text-shadow: 0 0 4px #000; pointer-events: none; }
+    #buymenu { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); min-width: 320px; padding: 14px 20px; background: rgba(10,14,10,.88); border: 1px solid #5a8a5a; border-radius: 8px; font-size: 16px; line-height: 1.9; pointer-events: none; }
+    #buymenu h4 { margin: 0 0 6px; font-size: 14px; letter-spacing: 2px; color: #9c9; display: flex; justify-content: space-between; }
+    #buymenu .row { display: flex; justify-content: space-between; gap: 30px; } #buymenu .row.no { color: #777; } #buymenu .row.own { color: #ffd86b; }
+    #buymenu .hint { margin-top: 6px; font-size: 12px; color: #999; }
+    #match-settings { margin: 6px 0 4px; padding: 8px 12px; background: rgba(255,255,255,.07); border-radius: 6px; display: grid; grid-template-columns: repeat(2, minmax(250px, 1fr)); gap: 3px 24px; font-size: 13px; text-align: left; }
+    #match-settings label { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    #match-settings input[type=number] { width: 78px; background: #222; color: #fff; border: 1px solid #555; padding: 2px 4px; font: inherit; text-align: right; }
+    #match-settings input:disabled { opacity: .6; }
+    #match-settings h4 { grid-column: 1 / -1; margin: 0 0 2px; font-size: 12px; letter-spacing: 2px; color: #9c9; }
     #minimap { position: fixed; left: 14px; top: 14px; width: 200px; height: 200px; pointer-events: none; filter: drop-shadow(0 0 6px rgba(0,0,0,.6)); }
     #fullmap { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,.62); pointer-events: none; }
     #fullmap-canvas { max-width: 92vw; max-height: 86vh; border: 2px solid rgba(255,255,255,.25); border-radius: 6px; background: #1d1a14; }
@@ -74,6 +97,17 @@
   <div id="crosshair" hidden><i></i><i></i><i></i><i></i></div>
   <div id="hud"></div>
   <div id="gamehud" hidden>
+    <div id="matchbar" hidden>
+      <span id="score-t" class="sc t">0</span>
+      <div id="timerbox"><div id="timer">0:00</div><div id="roundinfo"></div></div>
+      <span id="score-ct" class="sc ct">0</span>
+      <div id="alive"></div>
+    </div>
+    <div id="prompt"></div>
+    <div id="progress" hidden><i></i></div>
+    <div id="banner" hidden></div>
+    <div id="money" hidden></div>
+    <div id="buymenu" hidden></div>
     <canvas id="minimap" width="200" height="200"></canvas>
     <div id="fullmap" hidden>
       <canvas id="fullmap-canvas" width="860" height="780"></canvas>
@@ -91,7 +125,7 @@
     <div id="hitmarker" hidden></div>
     <div id="vignette"></div>
     <div id="splats"></div>
-    <div id="deadmsg" hidden>You died - respawning...</div>
+    <div id="deadmsg" hidden>Eliminated - wait for the next round</div>
     <div id="scope" hidden></div>
   </div>
   <div id="notice" hidden></div>
@@ -124,6 +158,7 @@
       <div class="team T"><h3>Terrorists <span id="count-T"></span></h3><ul id="list-T"></ul><button id="join-T">Join T</button></div>
       <div class="team CT"><h3>Counter-Terrorists <span id="count-CT"></span></h3><ul id="list-CT"></ul><button id="join-CT">Join CT</button></div>
     </div>
+    <div id="match-settings"></div>
     <p id="lobby-status"></p>
     <div class="row">
       <button id="btn-start">Start match</button>
@@ -148,7 +183,8 @@
       WASD move &nbsp;&middot;&nbsp; Mouse look &nbsp;&middot;&nbsp; Space jump &nbsp;&middot;&nbsp; Ctrl / C crouch &nbsp;&middot;&nbsp; Shift walk<br />
       Left click fire &nbsp;&middot;&nbsp; Right click scope (sniper) &nbsp;&middot;&nbsp; R reload<br />
       1 primary &nbsp;&middot;&nbsp; 2 pistol &nbsp;&middot;&nbsp; 3 knife &nbsp;&middot;&nbsp; Q last weapon &nbsp;&middot;&nbsp; wheel cycle<br />
-      G cycle primary (temporary, until the buy menu) &nbsp;&middot;&nbsp; K respawn (sandbox)<br />
+      Sandbox only: G cycle primary &nbsp;&middot;&nbsp; K respawn<br />
+      B buy menu (near your spawn, in buy time) &nbsp;&middot;&nbsp; hold E to plant / defuse<br />
       Hold Tab for the full map &nbsp;&middot;&nbsp; F3 debug HUD &nbsp;&middot;&nbsp; Esc release mouse
     </div>
     <div class="row"><button id="btn-quit">Leave match</button></div>

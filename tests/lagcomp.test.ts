@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Room, MAX_REWIND_TICKS, type Conn } from '../server/room';
 import type { Box } from '../shared/collision';
 import { createSim } from '../shared/combat';
+import { DEFAULT_SETTINGS } from '../shared/match';
 import { emptyCmd, type UserCmd } from '../shared/movement';
 import { packCmd, type ServerMsg } from '../shared/protocol';
 import { WEAPONS } from '../shared/weapons';
@@ -17,7 +18,8 @@ class Pipe implements Conn {
 /** Two players (shooter = T, target = CT) on a flat open area; positions are overridden for exact geometry. */
 function duel(opts: { walls?: Box[]; friendly?: boolean } = {}) {
   let clock = 0;
-  const room = new Room(() => clock);
+  const room = new Room(() => clock, { ...DEFAULT_SETTINGS, freezeTime: 0 }); // no freeze: combat tests act immediately
+  room.devPrimarySelect = true; // tests pick weapons for free instead of buying them
   // keep the real floor but optionally add test walls
   if (opts.walls) (room.world.boxes as Box[]).push(...opts.walls);
   const a = new Pipe(), b = new Pipe();
@@ -29,6 +31,7 @@ function duel(opts: { walls?: Box[]; friendly?: boolean } = {}) {
   // reach into the room for exact placement
   const clients = (room as unknown as { clients: Map<number, { sim: ReturnType<typeof createSim>; team: string }> }).clients;
   if (opts.friendly) clients.get(bid)!.team = 'T'; // same team as the shooter (teams lock once the match starts)
+  room.receive(aid, JSON.stringify({ t: 'primary', weapon: WEAPONS.rifle.index })); // matches start with a pistol only
   const shooter = clients.get(aid)!.sim, target = clients.get(bid)!.sim;
   let seq = 0;
   const send = (cmd: Partial<UserCmd>) => {
@@ -171,18 +174,22 @@ test('lag compensation is capped: stale view times cannot reach arbitrarily far 
   assert.equal(d.a.of('hit').length, 0, 'clamped to the max rewind, target is elsewhere');
 });
 
-test('dead players do not get shot again, respawn after 3 s with full health and ammo', () => {
+test('dead players do not get shot again and stay dead until the next round, which refills health and ammo', () => {
   const d = duel();
   d.send({ fire: true, pitch: 0 });
   assert.equal(d.target.combat.alive, false);
+  assert.equal(d.room.round!.state, 'roundend', 'the last CT died, so the round is over');
   d.send({}); d.send({ fire: true });
   assert.equal(d.a.of('hit').length, 1, 'no second hit on a corpse');
-  d.ticks(64 * 3 + 2);
+  d.ticks(64 * 2);
   const clients = (d.room as unknown as { clients: Map<number, { sim: ReturnType<typeof createSim> }> }).clients;
+  assert.equal(clients.get(d.bid)!.sim.combat.alive, false, 'no respawn while the round-end banner is up');
+  d.ticks(64 * 4); // the 5 second round-end pause is over: round 2 starts
+  assert.equal(d.room.round!.number, 2);
   const respawned = clients.get(d.bid)!.sim;
   assert.equal(respawned.combat.alive, true);
   assert.equal(respawned.combat.health, 100);
-  assert.equal(respawned.combat.slots[0]!.mag, 30);
+  assert.equal(respawned.combat.slots[0]!.weapon, -1, 'a dead player starts the next round with only a pistol');
 });
 
 test('shotgun: pellets can add up; sniper one-shots the body', () => {

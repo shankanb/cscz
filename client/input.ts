@@ -94,6 +94,7 @@ export class Input {
       fire: this.locked && this.fireHeld,
       reload: down('KeyR'),
       scope: this.scopeWanted,
+      use: down('KeyE'),
       slot: this.slot,
       viewTick: 0, // filled in by the game (it knows the server clock)
     };

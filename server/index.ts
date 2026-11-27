@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { TICK_RATE } from '../shared/constants';
+import { DEFAULT_SETTINGS, sanitizeSettings, type MatchSettings } from '../shared/match';
 import { Room } from './room';
 
 const MIME: Record<string, string> = {
@@ -48,9 +49,25 @@ function serveStatic(root: string, req: http.IncomingMessage, res: http.ServerRe
   });
 }
 
-export function startServer(opts: { port: number; host?: string; staticDir: string }): Promise<RunningServer> {
+/** Load the host's last match settings (validated, so a hand-edited or corrupt file can't break a match). */
+function loadSettings(file: string | undefined): MatchSettings {
+  if (!file) return DEFAULT_SETTINGS;
+  try {
+    return sanitizeSettings(JSON.parse(fs.readFileSync(file, 'utf8')), DEFAULT_SETTINGS);
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function startServer(opts: { port: number; host?: string; staticDir: string; settingsFile?: string }): Promise<RunningServer> {
   const root = path.resolve(opts.staticDir);
-  const room = new Room();
+  const room = new Room(undefined, loadSettings(opts.settingsFile));
+  if (opts.settingsFile) {
+    const file = opts.settingsFile;
+    room.onSettingsChanged = (s) => {
+      try { fs.writeFileSync(file, JSON.stringify(s, null, 2)); } catch (e) { console.warn('Could not save match settings:', (e as Error).message); }
+    };
+  }
   const server = http.createServer((req, res) => serveStatic(root, req, res));
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
@@ -113,7 +130,8 @@ function lanAddresses(): string[] {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT ?? 3000);
   const staticDir = fileURLToPath(new URL('../dist/client', import.meta.url));
-  startServer({ port, staticDir }).then((s) => {
+  const settingsFile = fileURLToPath(new URL('../match-settings.json', import.meta.url));
+  startServer({ port, staticDir, settingsFile }).then((s) => {
     console.log(`Defuse Zero server running (${TICK_RATE} Hz).`);
     console.log(`  This PC:    http://localhost:${s.port}`);
     for (const ip of lanAddresses()) console.log(`  LAN:        http://${ip}:${s.port}   <- share this with other players`);

@@ -273,6 +273,57 @@ export class Sfx {
     this.tone(dest, 80, 35, 0.22, this.g(s, 0.6), 'sine', 0.3); // body hits the ground
   }
 
+  // ---- round and bomb ----
+
+  /** One bomb beep; the caller speeds them up as the countdown runs out. */
+  bombBeep(s: Spatial = CENTER, urgent = false): void {
+    const dest = this.out(s);
+    if (!dest || s.gain <= 0.01) return;
+    this.tone(dest, urgent ? 1900 : 1500, urgent ? 1900 : 1500, 0.09, this.g(s, 0.35), 'square');
+  }
+
+  /** Three quick rising beeps when the bomb is planted. */
+  planted(s: Spatial = CENTER): void {
+    const dest = this.out(s);
+    if (!dest) return;
+    [0, 0.14, 0.28].forEach((d, i) => this.tone(dest, 900 + i * 300, 900 + i * 300, 0.1, this.g(s, 0.4), 'square', d));
+  }
+
+  defused(): void {
+    const dest = this.out(CENTER);
+    if (!dest) return;
+    [523, 659, 784, 1047].forEach((f, i) => this.tone(dest, f, f, 0.18, 0.3, 'triangle', i * 0.1));
+  }
+
+  explosion(s: Spatial = CENTER): void {
+    const dest = this.out(s);
+    if (!dest) return;
+    this.burst(dest, 1.4, 700, this.g(s, 1.0));
+    this.burst(dest, 0.6, 3000, this.g(s, 0.5), 0, 400);
+    this.tone(dest, 70, 22, 1.2, this.g(s, 1.0));
+  }
+
+  roundStart(): void {
+    const dest = this.out(CENTER);
+    if (!dest) return;
+    this.tone(dest, 660, 660, 0.12, 0.25, 'triangle');
+    this.tone(dest, 880, 880, 0.18, 0.25, 'triangle', 0.14);
+  }
+
+  roundEnd(won: boolean): void {
+    const dest = this.out(CENTER);
+    if (!dest) return;
+    const notes = won ? [523, 659, 784] : [392, 330, 262];
+    notes.forEach((f, i) => this.tone(dest, f, f, 0.22, 0.28, 'triangle', i * 0.16));
+  }
+
+  buy(): void {
+    const dest = this.out(CENTER);
+    if (!dest) return;
+    this.tone(dest, 1200, 1800, 0.08, 0.22, 'square');
+    this.burst(dest, 0.05, 4000, 0.12, 0.02, 1500);
+  }
+
   // ---- ambience ----
 
   startAmbient(): void {

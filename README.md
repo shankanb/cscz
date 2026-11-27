@@ -2,10 +2,38 @@
 
 Browser tactical shooter (bomb defusal) with LAN multiplayer and a sandbox mode. Original game, not affiliated with or using assets from any existing title.
 
-## Status: milestone 3 of 7
+## Status: milestone 4 of 7 done
 
-Done: Source-style movement + collision, greybox map "Dune Run", authoritative LAN server, lobby, client prediction + interpolation, and now weapons: knife, pistol, SMG, rifle, shotgun and scoped sniper with recoil, spread, reloads, hitboxes (head/body/legs), damage falloff, lag-compensated hit registration, kills and 3 s respawns.
-Next: rounds, bomb plant/defuse, economy and the buy menu (milestone 4). Grenades and armor are milestone 5.
+Done so far:
+- **Core:** Source-style movement and collision, authoritative LAN server, lobby, client prediction and interpolation.
+- **Combat:** six weapons (pistol, SMG, rifle, shotgun, sniper, paddle) with fixed spray patterns for the rifle, SMG and pistol, hit zones (head, body, legs), range falloff and lag-compensated hit registration.
+- **Paintball look:** markers, masked players, paint splatter on walls and players, soft shadows and reflections, positional synthesized sound.
+- **Map:** the original map "Dune Run" with textures, props, a distant skyline, callout names on the HUD, a minimap and a hold-Tab full map (teammates only, never enemies; the bomb is shown to T only).
+
+- **Rounds and bomb (milestone 4):** freeze and buy time, live rounds, bomb plant, defuse and explosion, win rules, an economy and buy menu, and host-customizable match settings. Details below.
+
+Next: grenades and armor (milestone 5), the sandbox practice mode (milestone 6), and final polish (milestone 7).
+
+## Rounds, bomb and economy
+
+**A round**
+- **Freeze (default 10 s):** nobody can move or shoot, but everyone can look around and buy near their spawn.
+- **Live (default 1:55):** one T carries the bomb. If the carrier dies, the bomb drops and any T who walks over it picks it up.
+- **Plant:** the carrier stands still on a bomb site and holds **E** (default 3.2 s). Moving or letting go restarts it.
+- **Defuse:** a CT stands next to the planted bomb and holds **E** (default 10 s). The bomb explodes after its timer (default 40 s), killing players near the blast.
+- **Round ends when:** all CTs are eliminated (T win), all Ts are eliminated before a plant (CT win), time runs out (CT win), the bomb explodes (T win) or is defused (CT win). A planted bomb keeps the round alive even if every T dies. Rounds repeat until a team has won the "rounds to win" count; the match then returns to the lobby.
+- **Half time:** teams swap sides after (rounds to win - 1) rounds, with scores and money reset (can be switched off).
+- **No respawns:** eliminated players wait for the next round. Players who join mid-round start with the next one.
+
+**Money and buying** (`shared/economy.ts`)
+- Everyone starts with a pistol and the start money (default $800). Press **B** near your spawn during freeze or the extra buy time to open the menu; press a number to buy: SMG $1250, Shotgun $1200, Rifle $2700, Sniper $4750. Weapons you live with carry over; dying loses your primary.
+- Kill rewards: paddle $1500, shotgun $900, SMG $600, rifle and pistol $300, sniper $100 (none for team kills).
+- Round bonuses: win $3250; loss $1400 rising by $500 per consecutive loss up to $3400; Ts also get $800 each if the bomb was planted and they still lost. Money is capped (default $16000).
+
+**Match settings** (host only, in the lobby; the server validates and clamps everything, and saves the last settings to `match-settings.json`)
+- Rounds to win, round time, freeze/buy time, extra buy time, bomb timer, plant time, defuse time, start money, money cap, friendly fire, swap sides at half time.
+
+**The bomb is secret**: its position is only ever sent to T while it is carried or dropped, and to everyone once planted (CT needs it to defuse). The map shows it to T only.
 
 ## Playing over LAN
 
@@ -34,7 +62,7 @@ npm run build
 
 ## Controls
 
-WASD move, mouse look, Space jump, Ctrl/C crouch, Shift walk, left click fire, right click scope (sniper), R reload, 1/2/3 primary/pistol/knife, Q last weapon, wheel cycle, F3 debug HUD. Temporary dev keys until the buy menu: G cycles the primary weapon, K respawns in sandbox.
+WASD move, mouse look, Space jump, Ctrl/C crouch, Shift walk, left click fire, right click scope (sniper), R reload, 1/2/3 primary/pistol/paddle, Q last weapon, wheel cycle, **B** buy menu, hold **E** to plant or defuse, hold Tab for the full map, F3 debug HUD. In the sandbox, G cycles the primary weapon and K respawns.
 
 ## Paintball look
 

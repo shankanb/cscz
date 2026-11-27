@@ -4,6 +4,7 @@ import { Predictor, SNAP_DISTANCE } from '../client/prediction';
 import { sampleAt, type Sample } from '../client/remotes';
 import { Room, type Conn } from '../server/room';
 import { createSim, stepSim, unpackCombat } from '../shared/combat';
+import { DEFAULT_SETTINGS } from '../shared/match';
 import { createPlayer, emptyCmd, type UserCmd } from '../shared/movement';
 import { unpackPlayer, type ServerMsg } from '../shared/protocol';
 
@@ -17,7 +18,7 @@ const TICK_MS = 1000 / 64;
 /** Drives a real Room with a delayed network (latency in ticks each way) and a real Predictor. */
 function simulate(opts: { latency: number; ticks: number; cmdFor: (i: number) => UserCmd }) {
   let clock = 0;
-  const room = new Room(() => clock);
+  const room = new Room(() => clock, { ...DEFAULT_SETTINGS, freezeTime: 0 }); // no freeze: the player moves from tick 0
   const me = new Pipe(), other = new Pipe();
   const id = room.connect(me);
   room.receive(id, JSON.stringify({ t: 'join', name: 'me' }));
@@ -26,7 +27,7 @@ function simulate(opts: { latency: number; ticks: number; cmdFor: (i: number) =>
   room.receive(id, JSON.stringify({ t: 'start' }));
 
   const sp = room.map.spawns.T[0]!;
-  const pred = new Predictor(room.world, createSim(createPlayer(sp.x, sp.y, sp.z, sp.yaw)));
+  const pred = new Predictor(room.world, createSim(createPlayer(sp.x, sp.y, sp.z, sp.yaw), null)); // a pistol-only start, like the server's
   const uplink: { at: number; wire: ReturnType<Predictor['localTick']>['wire'] }[] = [];
   const downlink: { at: number; snap: Extract<ServerMsg, { t: 'snap' }> }[] = [];
   let seen = 0;
@@ -72,11 +73,11 @@ test('predicted weapon state matches the server exactly (ammo, cooldown, recoil)
   const { pred, room } = simulate({ latency: 4, ticks: 300, cmdFor: (i) => ({ ...emptyCmd(), fire: i % 50 < 30 }) });
   // Let the server catch up by running the same commands locally on a fresh sim.
   const sp = room.map.spawns.T[0]!;
-  const ref = createSim(createPlayer(sp.x, sp.y, sp.z, sp.yaw));
+  const ref = createSim(createPlayer(sp.x, sp.y, sp.z, sp.yaw), null);
   for (let i = 0; i < 300; i++) stepSim(ref, { ...emptyCmd(), fire: i % 50 < 30 }, room.world, i + 1);
   assert.deepEqual(pred.combat.slots, ref.combat.slots);
   assert.ok(Math.abs(pred.combat.punchPitch - ref.combat.punchPitch) < 1e-12);
-  assert.ok(pred.combat.slots[0]!.mag < 30, 'actually fired');
+  assert.ok(pred.combat.slots[1]!.mag < 20, 'actually fired the pistol');
 });
 
 test('a large correction snaps; a small one is smoothed and invisible on screen', () => {

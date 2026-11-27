@@ -1,3 +1,4 @@
+import type { MatchSettings } from './match';
 import type { PlayerState, UserCmd } from './movement';
 import { NUM_SLOTS } from './weapons';
 
@@ -25,6 +26,7 @@ export const BTN_WALK = 4;
 export const BTN_FIRE = 8;
 export const BTN_RELOAD = 16;
 export const BTN_SCOPE = 32;
+export const BTN_USE = 64;
 
 export const FLAG_GROUND = 1;
 export const FLAG_CROUCH = 2;
@@ -37,18 +39,52 @@ export type WireCmd = [number, number, number, number, number, number, number, n
 /** [id, x, y, z, vx, vy, vz, yaw, pitch, flags] */
 export type PackedPlayer = [number, number, number, number, number, number, number, number, number, number];
 
+export type RoundState = 'freeze' | 'live' | 'planted' | 'roundend';
+export type BombPhase = 'carried' | 'dropped' | 'planted';
+
+/**
+ * Round / match state, sent to each player (about 16 times a second and on every change). It is built per
+ * recipient: the bomb's position is included for T while it is carried or dropped, and for everyone once planted.
+ */
+export interface MatchMsg {
+  t: 'match';
+  round: number;
+  state: RoundState;
+  ticksLeft: number;
+  tScore: number;
+  ctScore: number;
+  aliveT: number;
+  aliveCT: number;
+  money: number;
+  canBuy: boolean;
+  /** What you are doing right now with the use key, and how far along it is (0..1). */
+  action: 'plant' | 'defuse' | null;
+  progress: number;
+  carrying: boolean;
+  bomb: { x: number; z: number; phase: BombPhase } | null;
+  /** Name of the site the bomb was planted at ('' if not planted). */
+  planted: string;
+  winner: Team | null;
+  reason: string;
+  /** True while you are waiting for the next round (joined mid-round, or eliminated). */
+  waiting: boolean;
+}
+
 export type ClientMsg =
   | { t: 'join'; name: string }
   | { t: 'team'; team: Team }
   | { t: 'start' }
   | { t: 'respawn' }
-  | { t: 'primary'; weapon: number } // dev: pick a primary weapon until the buy menu exists
+  | { t: 'primary'; weapon: number } // dev only (off by default): pick a primary weapon for free
+  | { t: 'buy'; item: string }
+  | { t: 'settings'; settings: Record<string, unknown> } // host only, lobby only; validated by the server
   | { t: 'cmds'; cmds: WireCmd[] }
   | { t: 'ping'; ts: number; rtt: number };
 
 export type ServerMsg =
   | { t: 'welcome'; id: number; tickRate: number; map: string }
-  | { t: 'lobby'; phase: Phase; hostId: number; players: LobbyPlayer[]; canStart: boolean; startReason: string }
+  | { t: 'lobby'; phase: Phase; hostId: number; players: LobbyPlayer[]; canStart: boolean; startReason: string; settings: MatchSettings }
+  | MatchMsg
   | { t: 'snap'; tick: number; ack: number; players: PackedPlayer[]; self?: number[] }
   | { t: 'pong'; ts: number }
   | { t: 'notice'; msg: string }
@@ -66,7 +102,7 @@ export type ServerMsg =
 export function packCmd(seq: number, c: UserCmd): WireCmd {
   const buttons =
     (c.jump ? BTN_JUMP : 0) | (c.crouch ? BTN_CROUCH : 0) | (c.walk ? BTN_WALK : 0) |
-    (c.fire ? BTN_FIRE : 0) | (c.reload ? BTN_RELOAD : 0) | (c.scope ? BTN_SCOPE : 0);
+    (c.fire ? BTN_FIRE : 0) | (c.reload ? BTN_RELOAD : 0) | (c.scope ? BTN_SCOPE : 0) | (c.use ? BTN_USE : 0);
   return [seq, c.forward, c.side, c.yaw, c.pitch, buttons, c.slot, c.viewTick];
 }
 
@@ -81,6 +117,7 @@ export function unpackCmd(w: WireCmd): { seq: number; cmd: UserCmd } {
       fire: (w[5] & BTN_FIRE) !== 0,
       reload: (w[5] & BTN_RELOAD) !== 0,
       scope: (w[5] & BTN_SCOPE) !== 0,
+      use: (w[5] & BTN_USE) !== 0,
       slot: w[6],
       viewTick: w[7],
     },
@@ -138,6 +175,12 @@ export function parseClientMsg(raw: string): ClientMsg | null {
       return { t: 'respawn' };
     case 'primary':
       return Number.isInteger(o.weapon) ? { t: 'primary', weapon: o.weapon as number } : null;
+    case 'buy':
+      return typeof o.item === 'string' && o.item.length <= 16 ? { t: 'buy', item: o.item } : null;
+    case 'settings':
+      return typeof o.settings === 'object' && o.settings !== null && !Array.isArray(o.settings)
+        ? { t: 'settings', settings: o.settings as Record<string, unknown> }
+        : null;
     case 'ping':
       return isNum(o.ts) ? { t: 'ping', ts: o.ts, rtt: isNum(o.rtt) ? clamp(o.rtt, 0, 9999) : 0 } : null;
     case 'cmds': {
@@ -149,7 +192,7 @@ export function parseClientMsg(raw: string): ClientMsg | null {
         if (!Number.isInteger(seq) || seq < 0 || seq > 2 ** 31 || !Number.isInteger(buttons)) return null;
         if (!Number.isInteger(slot) || slot < 0 || slot >= NUM_SLOTS) return null;
         if (Math.abs(yaw) > 1e6 || Math.abs(viewTick) > 1e12) return null;
-        cmds.push([seq, clamp(forward, -1, 1), clamp(side, -1, 1), yaw, clamp(pitch, -Math.PI / 2, Math.PI / 2), buttons & 63, slot, viewTick]);
+        cmds.push([seq, clamp(forward, -1, 1), clamp(side, -1, 1), yaw, clamp(pitch, -Math.PI / 2, Math.PI / 2), buttons & 127, slot, viewTick]);
       }
       return { t: 'cmds', cmds };
     }

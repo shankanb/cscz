@@ -4,11 +4,14 @@ import { TICK_DT } from '../shared/constants';
 import { createSim, currentWeapon, giveWeapon, inaccuracy, unpackCombat, viewBasis, type StepEvents } from '../shared/combat';
 import { calloutAt, type MapDef } from '../shared/map';
 import { MOVE } from '../shared/constants';
+import { BUYABLE, DEFUSE_RANGE, PRICES } from '../shared/economy';
+import { limitCmd } from '../shared/match';
 import { createPlayer, eyeHeight, horizontalSpeed } from '../shared/movement';
-import { MAX_CMDS_PER_MESSAGE, unpackPlayer, type LobbyPlayer, type ServerMsg, type Team, type WireCmd } from '../shared/protocol';
+import { MAX_CMDS_PER_MESSAGE, unpackPlayer, type LobbyPlayer, type MatchMsg, type ServerMsg, type Team, type WireCmd } from '../shared/protocol';
 import { rayWorld, rayWorldHit } from '../shared/raycast';
-import { NUM_SLOTS, PRIMARY_IDS, SLOT_PRIMARY, WEAPONS, WEAPON_LIST } from '../shared/weapons';
+import { NUM_SLOTS, PRIMARY_IDS, SLOT_PRIMARY, WEAPON_LIST } from '../shared/weapons';
 import { CENTER, type Sfx, type Spatial, type Surface } from './audio';
+import { BombView } from './bombview';
 import { Footsteps } from './footsteps';
 import type { Hud } from './hud';
 import type { Input } from './input';
@@ -60,11 +63,20 @@ export class Game {
   private wasAlive = true;
   private readonly localSteps = new Footsteps();
   private readonly remoteSteps = new Map<number, Footsteps>();
+  // ---- round / bomb (multiplayer matches only) ----
+  private match: MatchMsg | null = null;
+  private matchAt = 0;
+  private buyOpen = false;
+  private lastBuyKey = '';
+  private beepAcc = 0;
+  private lastBombPos: { x: number; z: number } | null = null;
+  private readonly bombView = new BombView();
 
   constructor(private readonly d: GameDeps) {
     this.remotes = new Remotes(d.scene);
     this.fov = d.baseFov;
     d.hud.reset();
+    d.scene.add(this.bombView.root);
     if (!d.net) {
       const s = d.map.spawns.T[0]!;
       this.start(createSim(createPlayer(s.x, s.y, s.z, s.yaw)));
@@ -113,6 +125,55 @@ export class Game {
     }
   }
 
+  /** Round state from the server: score, timer, money, prompts, the bomb, and the sounds that go with changes. */
+  onMatch(m: MatchMsg): void {
+    const { hud, sfx, camera, map, paint } = this.d;
+    const prev = this.match;
+    this.match = m;
+    this.matchAt = performance.now();
+    this.bomb = m.bomb ? { x: m.bomb.x, z: m.bomb.z } : null; // the map only shows this to T (see minimap.bombFor)
+    if (m.bomb && m.bomb.phase !== 'carried') {
+      this.lastBombPos = { x: m.bomb.x, z: m.bomb.z };
+      this.bombView.show(m.bomb.x, m.bomb.z, m.bomb.phase === 'planted');
+    } else {
+      this.bombView.hide();
+    }
+
+    const p = camera.position;
+    const onSiteToPlant = map.sites.some((s) => p.x >= s.minX && p.x <= s.maxX && p.z >= s.minZ && p.z <= s.maxZ);
+    const nearBombToDefuse = !!m.bomb && m.bomb.phase === 'planted' && Math.hypot(p.x - m.bomb.x, p.z - m.bomb.z) <= DEFUSE_RANGE;
+    hud.setMatch(m, this.myTeam(), { nearBombToDefuse, onSiteToPlant });
+    if (!m.canBuy) this.buyOpen = false;
+
+    if (!prev || prev.round !== m.round) {
+      paint.clear(); // every round starts on clean walls
+      if (prev) sfx.roundStart();
+    }
+    if (prev && prev.money > m.money) sfx.buy();
+    if (prev && prev.state !== 'planted' && m.state === 'planted' && m.bomb) {
+      sfx.planted(this.spatial(m.bomb.x, 6, m.bomb.z, 3500));
+      this.beepAcc = 0;
+    }
+    if (prev && prev.state !== 'roundend' && m.state === 'roundend' && m.winner) {
+      sfx.roundEnd(m.winner === this.myTeam());
+      if (m.reason === 'Bomb defused') sfx.defused();
+      if (m.reason === 'Bomb exploded' && this.lastBombPos) this.explosionEffects(this.lastBombPos);
+    }
+  }
+
+  /** The blast: a boom you can hear across the map, a white flash, and paint thrown over the floor around it. */
+  private explosionEffects(at: { x: number; z: number }): void {
+    const { sfx, paint, hud } = this.d;
+    sfx.explosion(this.spatial(at.x, 20, at.z, 4500));
+    const cam = this.d.camera.position;
+    if (Math.hypot(cam.x - at.x, cam.z - at.z) < 900) hud.flash();
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * 520;
+      const color = [0xff7a1a, 0xff3b30, 0xffc107, 0xe91e8c][i % 4]!;
+      paint.addWorld({ x: at.x + Math.cos(a) * r, y: 0, z: at.z + Math.sin(a) * r }, { x: 0, y: 1, z: 0 }, color, 70 + Math.random() * 90);
+    }
+  }
+
   /** Combat events from the server. */
   onEvent(m: ServerMsg): void {
     const { hud, sfx, roster, net } = this.d;
@@ -131,8 +192,8 @@ export class Game {
       }
       case 'kill': {
         const me = net?.id ?? -1;
-        hud.killFeed(name(m.killer), name(m.victim), WEAPON_LIST[m.weapon]?.name ?? '?', m.head, m.killer === me || m.victim === me);
-        if (m.victim === me) hud.setDeadText(`Splattered by ${name(m.killer)} - respawning...`);
+        hud.killFeed(m.weapon < 0 ? 'Bomb' : name(m.killer), name(m.victim), m.weapon < 0 ? 'blast' : WEAPON_LIST[m.weapon]?.name ?? '?', m.head, m.killer === me || m.victim === me);
+        if (m.victim === me) hud.setDeadText(m.killer === 0 || m.weapon < 0 ? 'Caught in the blast - wait for the next round' : `Splattered by ${name(m.killer)} - wait for the next round`);
         else {
           const pos = this.remotes.positionOf(m.victim);
           if (pos) sfx.death(this.spatial(pos.x, pos.y + 40, pos.z, RANGE.death));
@@ -179,7 +240,7 @@ export class Game {
 
     this.acc += dt;
     while (this.acc >= TICK_DT) {
-      const cmd = input.sample();
+      const cmd = limitCmd(input.sample(), this.match?.state); // the same round-state rule the server applies
       cmd.viewTick = this.haveClock ? Math.round(((this.serverNow() - INTERP_DELAY) / TICK_DT) * 100) / 100 : 0;
       const { wire, events } = pr.localTick(cmd, net !== null);
       if (net) this.outgoing.push(wire);
@@ -220,10 +281,29 @@ export class Game {
     this.wasAlive = c.alive;
 
     this.updateTracers(dt);
+    this.updateBomb(dt);
     if (net && this.haveClock) {
       this.remotes.update(this.serverNow() - INTERP_DELAY, this.d.roster, net.id, dt, (id, s) => this.remoteMovementSounds(id, s, dt));
       for (const id of [...this.remoteSteps.keys()]) if (!this.remotes.ids().includes(id)) this.remoteSteps.delete(id);
     }
+  }
+
+  /** Beeps and blinks that speed up as the bomb's timer runs down. */
+  private updateBomb(dt: number): void {
+    const m = this.match;
+    const planted = !!m && m.state === 'planted' && !!m.bomb && m.bomb.phase === 'planted';
+    let bps = 1;
+    if (planted && m) {
+      const left = Math.max(0, m.ticksLeft - ((performance.now() - this.matchAt) / 1000) * 64) / 64;
+      const interval = Math.min(1, Math.max(0.1, left / 40));
+      bps = 1 / interval;
+      this.beepAcc += dt;
+      if (this.beepAcc >= interval) {
+        this.beepAcc = 0;
+        this.d.sfx.bombBeep(this.spatial(m.bomb!.x, 6, m.bomb!.z, 3000), left < 10);
+      }
+    }
+    this.bombView.update(dt, planted, bps);
   }
 
   /** Which side the local player is on (sandbox plays as T). */
@@ -300,8 +380,37 @@ export class Game {
     if (ev.land > 0) sfx.land(ev.land, this.surfaceUnder(s.x, s.y, s.z), this.spatial(s.x, s.y + 10, s.z, RANGE.step));
   }
 
+  /** B opens the buy menu (only when the server says you may buy); numbers buy while it is open. */
+  private handleBuyKeys(): boolean {
+    const { input, net, hud } = this.d;
+    const m = this.match;
+    if (net && m && input.consume('KeyB')) {
+      if (this.buyOpen) this.buyOpen = false;
+      else if (m.canBuy) this.buyOpen = true;
+    }
+    const c = this.predictor!.combat;
+    const owned = c.slots[0]!.weapon >= 0 ? WEAPON_LIST[c.slots[0]!.weapon]!.id : null;
+    const open = this.buyOpen && !!m?.canBuy;
+    if (open && net) {
+      BUYABLE.forEach((id, i) => {
+        if (input.consume(`Digit${i + 1}`) && (m!.money >= PRICES[id])) {
+          net.send({ t: 'buy', item: id });
+          input.slot = SLOT_PRIMARY; // equip what you just bought
+          input.scopeWanted = false;
+        }
+      });
+    }
+    const key = `${open}:${m?.money ?? 0}:${owned}`;
+    if (key !== this.lastBuyKey) {
+      this.lastBuyKey = key;
+      hud.setBuyMenu(open, m?.money ?? 0, owned);
+    }
+    return open;
+  }
+
   private handleWeaponKeys(): void {
     const { input } = this.d;
+    if (this.handleBuyKeys()) return; // number keys belong to the buy menu while it is open
     const c = this.predictor!.combat;
     const owned = (i: number) => c.slots[i]!.weapon >= 0;
     const pick = (i: number) => {
@@ -319,12 +428,11 @@ export class Game {
         if (owned(i)) { pick(i); break; }
       }
     }
-    // Dev helper until the buy menu (milestone 4): G cycles the primary weapon with full ammo.
-    if (input.consume('KeyG')) {
+    // Sandbox helper: G cycles the primary weapon for free. In real matches weapons are bought (B).
+    if (!this.d.net && input.consume('KeyG')) {
       this.primaryIdx = (this.primaryIdx + 1) % PRIMARY_IDS.length;
       const id = PRIMARY_IDS[this.primaryIdx]!;
-      if (this.d.net) this.d.net.send({ t: 'primary', weapon: WEAPONS[id].index });
-      else giveWeapon(c, id);
+      giveWeapon(c, id);
       input.slot = SLOT_PRIMARY;
       input.scopeWanted = false;
     }
@@ -414,6 +522,8 @@ export class Game {
 
   dispose(): void {
     this.remotes.clear();
+    this.d.scene.remove(this.bombView.root);
+    this.bombView.dispose();
     for (const t of this.tracers) {
       this.d.scene.remove(t.line);
       t.line.geometry.dispose();
