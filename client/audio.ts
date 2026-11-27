@@ -203,12 +203,13 @@ export class Sfx {
     }
   }
 
-  /** A bullet striking the world. */
+  /** A paintball bursting on a surface: a wet "splat" with a little pop. */
   impact(s: Spatial): void {
     const dest = this.out(s);
     if (!dest || s.gain <= 0.02) return;
-    this.burst(dest, 0.05, 4200, this.g(s, 0.22));
-    this.tone(dest, 2400 + Math.random() * 600, 1100, 0.05, this.g(s, 0.1), 'triangle', 0.005);
+    this.burst(dest, 0.09, 1500, this.g(s, 0.3));
+    this.burst(dest, 0.05, 3200, this.g(s, 0.12), 0.015, 600);
+    this.tone(dest, 260 + Math.random() * 90, 90, 0.07, this.g(s, 0.22), 'sine');
   }
 
   // ---- movement ----
@@ -244,6 +245,15 @@ export class Sfx {
     if (!dest) return;
     this.tone(dest, head ? 1700 : 1100, head ? 1500 : 900, 0.07, 0.25, 'square');
     if (kill) this.tone(dest, 500, 250, 0.18, 0.25, 'triangle', 0.05);
+  }
+
+  /** The paddle connecting with someone: a solid, foamy "whack". */
+  whack(): void {
+    const dest = this.out(CENTER);
+    if (!dest) return;
+    this.tone(dest, 180, 70, 0.12, 0.55, 'triangle');
+    this.burst(dest, 0.1, 1200, 0.5);
+    this.burst(dest, 0.04, 4000, 0.18, 0, 1500);
   }
 
   hurt(): void {

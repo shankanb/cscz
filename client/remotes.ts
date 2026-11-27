@@ -2,8 +2,8 @@ import * as THREE from 'three';
 import { MOVE } from '../shared/constants';
 import type { PlayerState } from '../shared/movement';
 import type { LobbyPlayer, Team } from '../shared/protocol';
-import { WEAPON_LIST } from '../shared/weapons';
-import { getTextures } from './textures';
+import { paintColor } from './paint';
+import { PlayerModel } from './playermodel';
 
 /** Remote players are drawn this far in the past so there are always two snapshots to blend. */
 export const INTERP_DELAY = 0.1; // seconds
@@ -36,43 +36,27 @@ function nameSprite(name: string): THREE.Sprite {
 
 class RemoteView {
   readonly root = new THREE.Group();
-  private readonly body: THREE.Mesh;
-  private readonly head = new THREE.Group();
-  private readonly gun: THREE.Mesh;
-  private readonly flashMesh: THREE.Mesh;
+  private readonly model: PlayerModel;
   private label: THREE.Sprite;
   private name: string;
   private team: Team;
   private weapon = -1;
-  private flashLeft = 0;
+  private wasAlive = true;
 
-  constructor(name: string, team: Team) {
+  constructor(readonly id: number, name: string, team: Team) {
     this.name = name;
     this.team = team;
-    const tex = getTextures();
-    this.body = new THREE.Mesh(
-      new THREE.BoxGeometry(32, MOVE.standHeight - 14, 32),
-      new THREE.MeshLambertMaterial({ color: TEAM_COLOR[team], map: tex.cloth }),
-    );
-    this.body.position.y = (MOVE.standHeight - 14) / 2;
-    // head: the face texture goes on the front (-Z) side, plain skin elsewhere
-    const skin = new THREE.MeshLambertMaterial({ color: 0xe0b894 });
-    const face = new THREE.MeshLambertMaterial({ map: tex.face });
-    const skull = new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20), [skin, skin, skin, skin, skin, face]);
-    this.gun = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0x222222, map: tex.metal }));
-    this.flashMesh = new THREE.Mesh(new THREE.BoxGeometry(5, 5, 6), new THREE.MeshBasicMaterial({ color: 0xffe9a0 }));
-    this.flashMesh.visible = false;
-    this.head.add(skull, this.gun, this.flashMesh);
-    this.head.position.y = MOVE.standEye;
+    this.model = new PlayerModel(TEAM_COLOR[team]);
     this.label = nameSprite(name);
     this.label.position.y = MOVE.standHeight + 22;
-    this.root.add(this.body, this.head, this.label);
+    this.root.add(this.model.root, this.label);
   }
 
   setIdentity(name: string, team: Team): void {
     if (team !== this.team) {
-      (this.body.material as THREE.MeshLambertMaterial).color.setHex(TEAM_COLOR[team]);
+      this.model.setTeam(TEAM_COLOR[team]);
       this.team = team;
+      this.weapon = -1; // re-pose arms with the new sleeve colour
     }
     if (name !== this.name) {
       this.root.remove(this.label);
@@ -85,53 +69,48 @@ class RemoteView {
     }
   }
 
-  private setWeapon(index: number): void {
-    if (index === this.weapon) return;
-    this.weapon = index;
-    const def = WEAPON_LIST[index];
-    if (!def) return;
-    const [w, h, len] = def.size;
-    this.gun.scale.set(w, h, len);
-    this.gun.position.set(11, -9, -len / 2 - 6);
-    (this.gun.material as THREE.MeshLambertMaterial).color.setHex(def.color);
-    this.flashMesh.position.set(11, -9, -len - 8);
+  flash(): void {
+    this.model.flash();
   }
 
-  flash(): void {
-    this.flashLeft = 0.05;
-    this.flashMesh.visible = true;
+  swing(): void {
+    this.model.swing();
+  }
+
+  /** `offset` is the hit point relative to the player's feet in world axes. */
+  addSplat(offset: THREE.Vector3, color: number): void {
+    const yaw = this.model.root.rotation.y;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    // world offset -> model-local (the model is rotated by yaw about Y)
+    this.model.addSplat(new THREE.Vector3(offset.x * c - offset.z * s, offset.y, offset.x * s + offset.z * c), color);
   }
 
   pose(s: Sample, dt: number): void {
     this.root.visible = s.alive;
-    this.root.position.set(s.x, s.y, s.z);
-    this.root.rotation.y = s.yaw;
-    const k = s.crouched ? MOVE.crouchHeight / MOVE.standHeight : 1;
-    this.body.scale.y = k;
-    this.body.position.y = ((MOVE.standHeight - 14) * k) / 2;
-    this.head.position.y = s.crouched ? MOVE.crouchEye : MOVE.standEye;
-    this.head.rotation.x = s.pitch;
-    this.label.position.y = (s.crouched ? MOVE.crouchHeight : MOVE.standHeight) + 22;
-    this.setWeapon(s.weapon);
-    if (this.flashLeft > 0) {
-      this.flashLeft -= dt;
-      if (this.flashLeft <= 0) this.flashMesh.visible = false;
+    if (!s.alive) {
+      if (this.wasAlive) this.model.clearSplats(); // a fresh spawn is clean
+      this.wasAlive = false;
+      return;
     }
+    this.wasAlive = true;
+    this.root.position.set(s.x, s.y, s.z);
+    this.model.root.rotation.y = s.yaw;
+    if (s.weapon !== this.weapon) {
+      this.weapon = s.weapon;
+      this.model.setWeapon(s.weapon, paintColor(this.team, this.id));
+    }
+    this.model.update({ pitch: s.pitch, crouched: s.crouched, speed: Math.hypot(s.vx, s.vz), onGround: s.onGround }, dt);
+    this.label.position.y = (s.crouched ? MOVE.crouchHeight : MOVE.standHeight) + 22;
   }
 
   get position(): THREE.Vector3 { return this.root.position; }
+  get yaw(): number { return this.model.root.rotation.y; }
+  get alive(): boolean { return this.root.visible; }
 
   dispose(): void {
-    // Textures are shared (see textures.ts) so only geometry, materials and the name tag are released.
-    this.root.traverse((o) => {
-      const m = o as THREE.Mesh;
-      m.geometry?.dispose();
-      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
-      for (const mat of mats) {
-        if (o instanceof THREE.Sprite) (mat as THREE.SpriteMaterial).map?.dispose();
-        mat.dispose();
-      }
-    });
+    this.model.dispose();
+    (this.label.material as THREE.SpriteMaterial).map?.dispose();
+    this.label.material.dispose();
   }
 }
 
@@ -165,7 +144,7 @@ export class Remotes {
       if (!info || id === selfId || buf.length === 0) continue;
       let view = this.views.get(id);
       if (!view) {
-        view = new RemoteView(info.name, info.team);
+        view = new RemoteView(id, info.name, info.team);
         this.views.set(id, view);
         this.scene.add(view.root);
       }
@@ -176,18 +155,30 @@ export class Remotes {
     }
   }
 
-  /** Forget per-player state for someone who left (used by the sound code). */
-  ids(): number[] {
-    return [...this.views.keys()];
-  }
-
   flash(id: number): void {
     this.views.get(id)?.flash();
+  }
+
+  swing(id: number): void {
+    this.views.get(id)?.swing();
+  }
+
+  addSplat(id: number, dx: number, dy: number, dz: number, color: number): void {
+    this.views.get(id)?.addSplat(new THREE.Vector3(dx, dy, dz), color);
   }
 
   /** World position of a remote player's view mesh, if it exists. */
   positionOf(id: number): THREE.Vector3 | null {
     return this.views.get(id)?.position ?? null;
+  }
+
+  ids(): number[] {
+    return [...this.views.keys()];
+  }
+
+  /** Current interpolated position, facing and life of every remote player. Callers must filter by team. */
+  mapEntries(): { id: number; x: number; z: number; yaw: number; alive: boolean }[] {
+    return [...this.views.values()].map((v) => ({ id: v.id, x: v.position.x, z: v.position.z, yaw: v.yaw, alive: v.alive }));
   }
 
   clear(): void {

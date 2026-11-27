@@ -1,5 +1,6 @@
 export type Vec3Tuple = [number, number, number];
-export type BoxKind = 'floor' | 'wall' | 'step' | 'crate';
+/** 'prop' = a solid scenery object (drum, vase): it collides, but is drawn by its own mesh, not as a box. */
+export type BoxKind = 'floor' | 'wall' | 'step' | 'crate' | 'prop';
 
 export interface Box {
   min: Vec3Tuple;

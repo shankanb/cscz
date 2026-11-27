@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { MapDef } from '../shared/map';
+import { buildProps, buildSkyline } from './props';
 import { getTextures } from './textures';
 import { worldAlignUVs } from './uvtile';
 
@@ -21,8 +22,9 @@ function labelSprite(text: string, color: string): THREE.Sprite {
   return s;
 }
 
-/** World units covered by one repeat of each texture. */
+/** World units covered by one repeat of each texture. Walls repeat once per full wall height (320). */
 const TILE = { floor: 256, wall: 256, step: 256, crate: 128 } as const;
+const WALL_TILE_V = 320;
 
 export interface MapScene {
   /** Keep this centred on the camera every frame so the sky never gets closer. */
@@ -31,20 +33,25 @@ export interface MapScene {
 
 export function buildMapScene(scene: THREE.Scene, map: MapDef): MapScene {
   const tex = getTextures();
+  const wallMats = tex.walls.map((t) => new THREE.MeshLambertMaterial({ map: t }));
   const mats: Record<string, THREE.Material> = {
     floor: new THREE.MeshLambertMaterial({ map: tex.floor }),
-    wall: new THREE.MeshLambertMaterial({ map: tex.wall }),
     step: new THREE.MeshLambertMaterial({ map: tex.stone }),
     crate: new THREE.MeshLambertMaterial({ map: tex.crate }),
   };
 
   for (const b of map.boxes) {
+    if (b.kind === 'prop') continue; // drums and vases collide as boxes but are drawn by their own meshes (props.ts)
     const sx = b.max[0] - b.min[0], sy = b.max[1] - b.min[1], sz = b.max[2] - b.min[2];
     const center = { x: b.min[0] + sx / 2, y: b.min[1] + sy / 2, z: b.min[2] + sz / 2 };
     const geo = new THREE.BoxGeometry(sx, sy, sz);
-    worldAlignUVs(geo, center, TILE[b.kind]);
-    const mesh = new THREE.Mesh(geo, mats[b.kind]);
+    worldAlignUVs(geo, center, TILE[b.kind], b.kind === 'wall' ? WALL_TILE_V : TILE[b.kind]);
+    // walls alternate between brick, plaster and plaster-over-brick by where they stand
+    const wallVariant = Math.abs(Math.floor(center.x / 384) * 7 + Math.floor(center.z / 384) * 13) % wallMats.length;
+    const mesh = new THREE.Mesh(geo, b.kind === 'wall' ? wallMats[wallVariant]! : mats[b.kind]);
     mesh.position.set(center.x, center.y, center.z);
+    mesh.castShadow = b.kind !== 'floor';
+    mesh.receiveShadow = true;
     scene.add(mesh);
   }
 
@@ -65,6 +72,9 @@ export function buildMapScene(scene: THREE.Scene, map: MapDef): MapScene {
     scene.add(label);
   }
 
+  buildProps(scene, map); // barrels, doors, windows, awnings, roofs, flooring
+  buildSkyline(scene, map); // distant desert town
+
   // Sky dome (not affected by fog) + lighting
   const sky = new THREE.Mesh(
     new THREE.SphereGeometry(14000, 32, 16),
@@ -76,8 +86,18 @@ export function buildMapScene(scene: THREE.Scene, map: MapDef): MapScene {
   scene.background = new THREE.Color(0xc7d6e4);
   scene.fog = new THREE.Fog(0xcfd9df, 3000, 8500);
   scene.add(new THREE.HemisphereLight(0xdfeaff, 0x9a8458, 1.55));
-  const sun = new THREE.DirectionalLight(0xfff0d0, 1.9);
-  sun.position.set(-1500, 3000, 1000);
-  scene.add(sun);
+  // Sun with soft shadows covering the whole map (walls shade the floor; players cast shadows too).
+  const cx = map.width / 2, cz = map.depth / 2;
+  const sun = new THREE.DirectionalLight(0xfff0d0, 2.1);
+  sun.position.set(cx - 2600, 3400, cz + 1800);
+  sun.target.position.set(cx, 0, cz);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(4096, 4096);
+  const half = Math.max(map.width, map.depth) * 0.62;
+  Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 100, far: 9000 });
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 1.2;
+  sun.shadow.radius = 3;
+  scene.add(sun, sun.target);
   return { sky };
 }

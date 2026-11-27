@@ -1,30 +1,33 @@
 import * as THREE from 'three';
 import { WEAPON_LIST } from '../shared/weapons';
-import { getTextures } from './textures';
+import { buildGun } from './gunmodels';
+import { limb } from './playermodel';
 
-/** First-person weapon model, drawn in its own scene on top of the world (never clips into walls). */
+const SLEEVE = new THREE.MeshStandardMaterial({ color: 0x3a4a5c, metalness: 0, roughness: 0.9 });
+const GLOVE = new THREE.MeshStandardMaterial({ color: 0x15171a, metalness: 0.05, roughness: 0.8 });
+const ZERO = new THREE.Vector3();
+
+/** First-person marker + gloved hands, drawn in its own scene on top of the world (never clips into walls). */
 export class ViewModel {
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 200);
-  private readonly root = new THREE.Group();
-  private readonly flashMesh: THREE.Mesh;
+  readonly camera = new THREE.PerspectiveCamera(62, 1, 0.1, 300);
+  private readonly root = new THREE.Group(); // bob, recoil kick, thrust
+  private pivot = new THREE.Group(); // sits at the shooting hand: weapons rotate around the grip, not the camera
+  private puff: THREE.Mesh | null = null;
   private weapon = -1;
+  private ballHex = -1;
   private kickZ = 0;
   private kickPitch = 0;
-  private flashTime = 0;
+  private puffTime = 0;
+  private swingT = 0; // 0 = idle, otherwise 0..1 progress of a melee swing
   private bob = 0;
 
   constructor() {
     this.scene.add(this.root);
-    this.scene.add(new THREE.AmbientLight(0xffffff, 1.4));
-    const sun = new THREE.DirectionalLight(0xfff2d8, 1.6);
+    this.scene.add(new THREE.HemisphereLight(0xdfeaff, 0x8a7a55, 1.1));
+    const sun = new THREE.DirectionalLight(0xfff2d8, 2.0);
     sun.position.set(-2, 3, 1);
     this.scene.add(sun);
-    this.flashMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(2.5, 2.5, 3),
-      new THREE.MeshBasicMaterial({ color: 0xffe9a0 }),
-    );
-    this.flashMesh.visible = false;
   }
 
   setAspect(aspect: number): void {
@@ -32,40 +35,62 @@ export class ViewModel {
     this.camera.updateProjectionMatrix();
   }
 
-  setWeapon(index: number): void {
-    if (index === this.weapon) return;
+  /** `ballHex` is the paint colour loaded in the hopper. */
+  setWeapon(index: number, ballHex = 0xff7a1a): void {
+    if (index === this.weapon && ballHex === this.ballHex) return;
     this.weapon = index;
+    this.ballHex = ballHex;
     this.root.clear();
+    this.puff = null;
+    this.pivot = new THREE.Group();
+    this.root.add(this.pivot);
     const def = WEAPON_LIST[index];
     if (!def) return;
-    const [w, h, len] = def.size;
-    const metal = getTextures().metal;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(w, h, len), new THREE.MeshLambertMaterial({ color: def.color, map: metal }));
-    body.position.z = -len / 2;
-    const hand = new THREE.Mesh(new THREE.BoxGeometry(w + 2, h + 1, 7), new THREE.MeshLambertMaterial({ color: 0xd9b48f }));
-    hand.position.set(0, -h * 0.4, -len * 0.45);
-    this.root.add(body, hand);
+
+    const gun = buildGun(def.id, ballHex);
+    // The pivot sits at the shooting hand (low-right of centre); the gun hangs off it so its grip is the pivot point.
+    this.pivot.position.set(7.2, -11.5, -21);
+    gun.group.position.copy(gun.gripR).multiplyScalar(-1);
+    this.pivot.add(gun.group);
+
+    const handL = gun.gripL.clone().sub(gun.gripR); // support hand, relative to the pivot
+    const gloveGeo = new THREE.BoxGeometry(3.6, 3.4, 5);
+    for (const [hand, side] of [[ZERO, 1], [handL, -1]] as const) {
+      const glove = new THREE.Mesh(gloveGeo, GLOVE);
+      glove.position.copy(hand);
+      const fingers = new THREE.Mesh(new THREE.BoxGeometry(3.7, 1.4, 3.2), GLOVE);
+      fingers.position.copy(hand).add(new THREE.Vector3(0, 1.9, -0.8));
+      // forearm runs back and down off the bottom of the screen
+      const elbow = hand.clone().add(new THREE.Vector3(side * 5, -9, 14));
+      const forearm = limb(hand.clone().add(new THREE.Vector3(0, -0.5, 2.5)), elbow, 2.5, SLEEVE);
+      const cuff = limb(hand.clone().add(new THREE.Vector3(0, -0.5, 2)), hand.clone().add(new THREE.Vector3(side * 0.6, -1.4, 4.6)), 2.7, GLOVE);
+      this.pivot.add(glove, fingers, forearm, cuff);
+    }
+
     if (def.magSize > 0) {
-      const barrel = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.2, len * 0.35), new THREE.MeshLambertMaterial({ color: 0x1b1b1b }));
-      barrel.position.set(0, h * 0.2, -len - len * 0.12);
-      this.root.add(barrel);
-      this.flashMesh.position.set(0, h * 0.2, -len - len * 0.35);
-      this.root.add(this.flashMesh);
+      this.puff = new THREE.Mesh(
+        new THREE.SphereGeometry(2.4, 12, 10),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false }),
+      );
+      this.puff.position.copy(gun.group.position).add(gun.muzzle);
+      this.puff.visible = false;
+      this.pivot.add(this.puff);
     }
-    if (def.scope) {
-      const scope = new THREE.Mesh(new THREE.CylinderGeometry(1.4, 1.4, 12, 10), new THREE.MeshLambertMaterial({ color: 0x151515 }));
-      scope.rotation.x = Math.PI / 2;
-      scope.position.set(0, h * 0.75, -len * 0.45);
-      this.root.add(scope);
-    }
-    if (def.magSize === 0) this.root.rotation.set(0.2, 0.3, 0.9);
-    else this.root.rotation.set(0, 0, 0);
+  }
+
+  /** Melee: sweep the paddle across the view. */
+  swing(): void {
+    this.swingT = 0.001;
   }
 
   kick(strength = 1): void {
-    this.kickZ = Math.min(this.kickZ + 1.6 * strength, 4);
-    this.kickPitch = Math.min(this.kickPitch + 0.05 * strength, 0.15);
-    this.flashTime = 0.045;
+    this.kickZ = Math.min(this.kickZ + 1.5 * strength, 4.5);
+    this.kickPitch = Math.min(this.kickPitch + 0.045 * strength, 0.15);
+    this.puffTime = 0.09;
+    if (this.puff) {
+      this.puff.visible = true;
+      this.puff.scale.setScalar(0.7);
+    }
   }
 
   /**
@@ -76,18 +101,38 @@ export class ViewModel {
     this.root.visible = visible;
     this.kickZ *= Math.exp(-dt * 16);
     this.kickPitch *= Math.exp(-dt * 14);
-    this.flashTime = Math.max(0, this.flashTime - dt);
-    this.flashMesh.visible = this.flashTime > 0;
+
+    if (this.puff && this.puffTime > 0) {
+      this.puffTime -= dt;
+      this.puff.scale.addScalar(dt * 22);
+      (this.puff.material as THREE.MeshBasicMaterial).opacity = Math.max(0, this.puffTime * 6);
+      if (this.puffTime <= 0) this.puff.visible = false;
+    }
 
     this.bob += dt * (4 + speed * 0.03);
     const amp = onGround ? Math.min(1, speed / 250) : 0;
     const bx = Math.sin(this.bob) * 0.35 * amp;
     const by = Math.abs(Math.cos(this.bob)) * 0.4 * amp;
 
-    const reloadDip = reload01 > 0 && reload01 < 1 ? Math.sin(reload01 * Math.PI) * 7 : 0;
+    const reloadDip = reload01 > 0 && reload01 < 1 ? Math.sin(reload01 * Math.PI) * 6 : 0;
     const drawDip = draw01 < 1 ? (1 - draw01) * 9 : 0;
-    this.root.position.set(5.5 + bx, -6.5 - by - reloadDip - drawDip, -17 + this.kickZ);
+    this.root.position.set(bx, -by - reloadDip - drawDip, this.kickZ);
+
     const melee = WEAPON_LIST[this.weapon]?.magSize === 0;
-    if (!melee) this.root.rotation.x = this.kickPitch + (reloadDip > 0 ? reloadDip * 0.05 : 0);
+    if (!melee) {
+      this.root.rotation.x = this.kickPitch + (reloadDip > 0 ? reloadDip * 0.05 : 0);
+      this.pivot.rotation.set(0, 0, 0);
+    } else {
+      // resting pose (head raised), then a fast chop down and across, pivoting around the hand
+      this.root.rotation.set(0, 0, 0);
+      let k = 0;
+      if (this.swingT > 0) {
+        this.swingT += dt / 0.28;
+        if (this.swingT >= 1) this.swingT = 0;
+        else k = Math.sin(this.swingT * Math.PI);
+      }
+      this.pivot.rotation.set(0.75 - k * 1.7, 0.15 - k * 0.9, 0.3 - k * 0.7);
+      this.root.position.z -= k * 5; // thrust forward with the swing
+    }
   }
 }

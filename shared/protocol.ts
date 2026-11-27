@@ -53,9 +53,14 @@ export type ServerMsg =
   | { t: 'pong'; ts: number }
   | { t: 'notice'; msg: string }
   // combat events
-  | { t: 'shot'; id: number; weapon: number } // someone else fired (for flash + sound)
+  /**
+   * Someone else fired (for flash + sound + paint). `hits` = flattened world impacts
+   * [x, y, z, nx, ny, nz, ...]; `pv` = flattened paint hits on players [victimId, dx, dy, dz, ...]
+   * with the offset measured from the victim's feet.
+   */
+  | { t: 'shot'; id: number; weapon: number; hits?: number[]; pv?: number[] }
   | { t: 'hit'; victim: number; dmg: number; head: boolean; kill: boolean } // you hit someone
-  | { t: 'hurt'; dmg: number; fx: number; fz: number } // you were hit; fx,fz = attacker position
+  | { t: 'hurt'; dmg: number; fx: number; fz: number; by: number } // you were hit; fx,fz = attacker position
   | { t: 'kill'; killer: number; victim: number; weapon: number; head: boolean };
 
 export function packCmd(seq: number, c: UserCmd): WireCmd {

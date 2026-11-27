@@ -5,6 +5,7 @@ import type { Vec3 } from './raycast';
 import { NUM_SLOTS, SCOPED_SPEED, SLOT_PRIMARY, SLOT_SECONDARY, WEAPON_LIST, WEAPONS, type WeaponDef, type WeaponId } from './weapons';
 
 export const MAX_HEALTH = 100;
+const DEG = Math.PI / 180;
 /** After this many ticks without firing, the spray pattern restarts and the view recovers faster. */
 const RECOVER_DELAY_TICKS = Math.round(0.22 * TICK_RATE);
 const PATTERN_RESET_TICKS = Math.round(0.4 * TICK_RATE);
@@ -201,9 +202,18 @@ export function stepSim(sim: PlayerSim, cmd: UserCmd, world: World, seq: number)
       ev.shots.push({ weapon: w.index, origin: eyePos(sim.move), dirs: bulletDirs(sim, w, seq) });
       fired = true;
       // recoil applied after this shot's direction was computed: the first bullet is always accurate
-      const growth = 1 + Math.min(c.shots, 8) * 0.12;
-      c.punchPitch += w.recoil.pitch * growth;
-      c.punchYaw += w.recoil.yaw * Math.sin(c.shots * 2.1);
+      const pat = w.recoil.pattern;
+      if (pat) {
+        // follow the weapon's fixed spray shape: add the step from pattern[n] to pattern[n + 1]
+        const i = Math.min(c.shots, pat.length - 2);
+        const a = pat[i]!, b = pat[i + 1]!;
+        c.punchPitch += (b[1] - a[1]) * DEG;
+        c.punchYaw -= (b[0] - a[0]) * DEG; // pattern x is "right"; our yaw turns left when positive
+      } else {
+        const growth = 1 + Math.min(c.shots, 8) * 0.12;
+        c.punchPitch += w.recoil.pitch * growth;
+        c.punchYaw += w.recoil.yaw * Math.sin(c.shots * 2.1);
+      }
       c.shots++;
     } else {
       if (pressed) ev.dryFire = true;
@@ -219,7 +229,8 @@ export function stepSim(sim: PlayerSim, cmd: UserCmd, world: World, seq: number)
     c.sinceShot = Math.min(c.sinceShot + 1, 9999);
     if (c.sinceShot > PATTERN_RESET_TICKS) c.shots = 0;
   }
-  const decay = fired ? 0.995 : c.sinceShot > RECOVER_DELAY_TICKS ? 0.92 : 0.985;
+  // The kick holds while you keep firing (so a spray follows its pattern exactly) and only recovers once you stop.
+  const decay = fired || c.sinceShot <= RECOVER_DELAY_TICKS ? 1 : 0.92;
   c.punchPitch *= decay;
   c.punchYaw *= decay;
   if (Math.abs(c.punchPitch) < 1e-5) c.punchPitch = 0;

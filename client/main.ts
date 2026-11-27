@@ -8,6 +8,9 @@ import { Hud } from './hud';
 import { Input } from './input';
 import { Net } from './net';
 import { buildMapScene } from './renderMap';
+import { MapView } from './minimap';
+import { Paint } from './paint';
+import { getTextures } from './textures';
 import { ViewModel } from './viewmodel';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -18,6 +21,8 @@ const world = new World(map.boxes);
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.autoClear = false; // the view model is drawn in a second pass over the world
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.prepend(renderer.domElement);
 const scene = new THREE.Scene();
 const { sky } = buildMapScene(scene, map);
@@ -28,6 +33,22 @@ camera.rotation.order = 'YXZ';
 const vm = new ViewModel();
 const hud = new Hud();
 const sfx = new Sfx();
+const paint = new Paint(scene);
+const minimapEl = $<HTMLCanvasElement>('minimap');
+const fullmapEl = $('fullmap');
+const mapView = new MapView(map, minimapEl, $<HTMLCanvasElement>('fullmap-canvas'));
+// Reflections: the sky texture, pre-filtered, lights every metallic / glossy surface (markers, goggles, wet paint).
+{
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const sky = getTextures().sky;
+  sky.mapping = THREE.EquirectangularReflectionMapping;
+  const env = pmrem.fromEquirectangular(sky).texture;
+  scene.environment = env;
+  scene.environmentIntensity = 0.75;
+  vm.scene.environment = env;
+  vm.scene.environmentIntensity = 0.9;
+  pmrem.dispose();
+}
 function resize() {
   renderer.setSize(window.innerWidth, window.innerHeight);
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -48,6 +69,7 @@ function show(s: Screen) {
   lobby.hidden = s !== 'lobby';
   crosshair.hidden = s !== 'game';
   gameHud.hidden = s !== 'game';
+  if (s !== 'game') fullmapEl.hidden = true;
   overlay.hidden = s !== 'game' || input.locked;
   if (s !== 'game') debugHud.textContent = '';
 }
@@ -121,7 +143,8 @@ try { nameInput.value = localStorage.getItem('defuse-zero.name') ?? ''; } catch 
 
 function startGame(mode: 'sandbox' | 'mp') {
   game?.dispose();
-  game = new Game({ scene, camera, world, map, input, net: mode === 'mp' ? net : null, roster, hud, sfx, vm, baseFov: V_FOV });
+  paint.clear(); // every match starts with clean walls
+  game = new Game({ scene, camera, world, map, input, net: mode === 'mp' ? net : null, roster, hud, sfx, vm, paint, baseFov: V_FOV });
   show('game');
 }
 function stopGame() {
@@ -238,6 +261,13 @@ function renderFrame(now: number) {
     debugHud.textContent = showDebug ? game.debugText() + (net ? `\nhost  ${roster.get(hostId)?.name ?? '?'}   players ${roster.size}` : '') : '';
     sky.position.copy(camera.position);
     renderer.render(scene, camera);
+    const ms = game.mapState();
+    if (ms) {
+      mapView.drawMini(ms);
+      const showFull = input.isDown('Tab'); // hold Tab for the whole map
+      fullmapEl.hidden = !showFull;
+      if (showFull) mapView.drawFull(ms);
+    }
     if (game.ready) {
       renderer.clearDepth();
       renderer.render(vm.scene, vm.camera);
@@ -259,5 +289,5 @@ requestAnimationFrame(frame);
 
 // Handy for debugging from the console / automated checks (renderFrame lets tests drive a frame by hand).
 (window as unknown as Record<string, unknown>).__game = {
-  map, world, input, camera, scene, vm, sfx, renderFrame, get game() { return game; }, get net() { return net; },
+  map, world, input, camera, scene, vm, sfx, paint, mapView, renderFrame, get game() { return game; }, get net() { return net; },
 };

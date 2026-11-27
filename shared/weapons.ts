@@ -27,7 +27,12 @@ export interface WeaponDef {
   speed: number; // multiplier on MOVE.maxSpeed
   /** Inaccuracy is a cone half-angle as a tangent (~radians). */
   spread: { base: number; move: number; air: number; crouch: number; perShot: number; maxShots: number };
-  recoil: { pitch: number; yaw: number };
+  /**
+   * Per-shot view kick. Weapons with a `pattern` follow a fixed spray shape (a learnable pattern the
+   * player counters with the mouse): `pattern[n]` is the cumulative [right, up] offset in DEGREES after
+   * n shots. Others use `pitch` plus a sinusoidal `yaw` wobble (radians per shot).
+   */
+  recoil: { pitch: number; yaw: number; pattern?: [number, number][] };
   scope?: { fov: number; unscopedSpread: number }; // fov = vertical degrees while scoped
   color: number; // placeholder model colour
   size: [number, number, number]; // placeholder model box (width, height, length)
@@ -35,11 +40,42 @@ export interface WeaponDef {
 
 const t = (seconds: number) => Math.round(seconds * TICK_RATE);
 
+/**
+ * AK-style spray: [right, up] in degrees, cumulative after n shots (index 0 = before the first shot).
+ * The famous "7": the first shots climb almost straight up, then the spray pulls LEFT, swings back RIGHT,
+ * then drifts LEFT again once it reaches the top. The player learns it and pulls the mouse the opposite way.
+ * Recreated from the well-known shape (not extracted from any game files): edit these numbers to retune.
+ */
+export const RIFLE_PATTERN: [number, number][] = [
+  [0.0, 0.0], [0.0, 0.0], [0.0, 0.6], [0.0, 1.5], [0.1, 2.7], [0.1, 4.0], [0.0, 5.4], [-0.2, 6.7], [-0.6, 7.7],
+  [-1.2, 8.4], [-1.9, 8.9], [-2.6, 9.2], [-3.1, 9.4], [-3.4, 9.5], [-3.3, 9.6], [-2.9, 9.6], [-2.1, 9.6],
+  [-1.2, 9.7], [-0.2, 9.7], [0.9, 9.7], [1.7, 9.6], [2.2, 9.6], [2.0, 9.7], [1.2, 9.7], [0.0, 9.7],
+  [-1.3, 9.8], [-2.4, 9.8], [-3.0, 9.8], [-3.0, 9.8], [-2.6, 9.8], [-2.0, 9.8],
+];
+
+/**
+ * SMG spray (MP5-style): a tight, controllable climb of about five degrees that eases off around shot 12,
+ * with only a small left-right wobble afterwards. Far gentler than the rifle, so it can be held on target.
+ * Recreated from the general shape, not extracted from any game files.
+ */
+export const SMG_PATTERN: [number, number][] = [
+  [0.0, 0.0], [0.0, 0.0], [0.0, 0.35], [0.05, 0.8], [0.1, 1.35], [0.1, 1.95], [0.05, 2.55], [0.0, 3.1], [-0.1, 3.6],
+  [-0.25, 4.0], [-0.4, 4.3], [-0.5, 4.5], [-0.45, 4.65], [-0.3, 4.75], [-0.1, 4.8], [0.1, 4.85], [0.3, 4.9],
+  [0.45, 4.9], [0.5, 4.95], [0.4, 4.95], [0.2, 5.0], [0.0, 5.0], [-0.2, 5.0], [-0.35, 5.05], [-0.4, 5.05],
+  [-0.3, 5.05], [-0.1, 5.1], [0.1, 5.1], [0.25, 5.1], [0.3, 5.1], [0.2, 5.1],
+];
+
+/** Small-pistol spray: a gentle climb with a slight wobble that levels off after about ten shots. */
+export const PISTOL_PATTERN: [number, number][] = [
+  [0.0, 0.0], [0.0, 0.0], [0.05, 0.45], [-0.05, 1.0], [0.1, 1.6], [0.0, 2.2], [-0.1, 2.7],
+  [0.05, 3.1], [-0.05, 3.4], [0.1, 3.6], [0.0, 3.7], [-0.05, 3.8],
+];
+
 /** One weapon per category. Numbers are tuned to feel familiar; they are all data and easy to tweak. */
 export const WEAPON_LIST: readonly WeaponDef[] = [
   {
-    id: 'knife', index: 0, name: 'Knife', slot: SLOT_MELEE,
-    damage: 50, pellets: 1, headMult: 1, rangeMod: 1, range: 64,
+    id: 'knife', index: 0, name: 'Paddle', slot: SLOT_MELEE, // id kept for the wire format; it is a foam tagging paddle
+    damage: 50, pellets: 1, headMult: 1, rangeMod: 1, range: 72,
     intervalTicks: t(0.5), auto: false, magSize: 0, reserve: 0, reloadTicks: 0, drawTicks: t(0.3),
     speed: 1.0,
     spread: { base: 0, move: 0, air: 0, crouch: 1, perShot: 0, maxShots: 0 },
@@ -48,11 +84,11 @@ export const WEAPON_LIST: readonly WeaponDef[] = [
   },
   {
     id: 'pistol', index: 1, name: 'Pistol', slot: SLOT_SECONDARY,
-    damage: 34, pellets: 1, headMult: 4, rangeMod: 0.9, range: 8192,
-    intervalTicks: t(0.16), auto: false, magSize: 13, reserve: 39, reloadTicks: t(2.2), drawTicks: t(0.4),
+    damage: 30, pellets: 1, headMult: 4, rangeMod: 0.85, range: 8192,
+    intervalTicks: t(0.15), auto: false, magSize: 20, reserve: 100, reloadTicks: t(2.27), drawTicks: t(0.4),
     speed: 0.96,
-    spread: { base: 0.004, move: 0.05, air: 0.08, crouch: 0.6, perShot: 0.003, maxShots: 4 },
-    recoil: { pitch: 0.012, yaw: 0.002 },
+    spread: { base: 0.0035, move: 0.05, air: 0.08, crouch: 0.6, perShot: 0.0025, maxShots: 5 },
+    recoil: { pitch: 0.012, yaw: 0.002, pattern: PISTOL_PATTERN },
     color: 0x3a3f44, size: [3, 5, 16],
   },
   {
@@ -61,7 +97,7 @@ export const WEAPON_LIST: readonly WeaponDef[] = [
     intervalTicks: t(0.085), auto: true, magSize: 30, reserve: 120, reloadTicks: t(2.6), drawTicks: t(0.45),
     speed: 0.96,
     spread: { base: 0.006, move: 0.04, air: 0.07, crouch: 0.65, perShot: 0.0015, maxShots: 12 },
-    recoil: { pitch: 0.010, yaw: 0.004 },
+    recoil: { pitch: 0.010, yaw: 0.004, pattern: SMG_PATTERN },
     color: 0x4a5056, size: [3.5, 6, 24],
   },
   {
@@ -70,7 +106,7 @@ export const WEAPON_LIST: readonly WeaponDef[] = [
     intervalTicks: t(0.1), auto: true, magSize: 30, reserve: 90, reloadTicks: t(2.5), drawTicks: t(0.55),
     speed: 0.86,
     spread: { base: 0.003, move: 0.06, air: 0.09, crouch: 0.6, perShot: 0.002, maxShots: 10 },
-    recoil: { pitch: 0.014, yaw: 0.006 },
+    recoil: { pitch: 0.014, yaw: 0.006, pattern: RIFLE_PATTERN },
     color: 0x5a4a32, size: [3.5, 7, 34],
   },
   {

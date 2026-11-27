@@ -64,6 +64,11 @@ export class Input {
     }
   }
 
+  /** Is this key held right now (only while the mouse is captured)? */
+  isDown(code: string): boolean {
+    return this.locked && this.keys.has(code);
+  }
+
   /** True once per key press (for one-shot actions). */
   consume(code: string): boolean {
     return this.pressed.delete(code);

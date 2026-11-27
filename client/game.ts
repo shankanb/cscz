@@ -2,18 +2,20 @@ import * as THREE from 'three';
 import type { World } from '../shared/collision';
 import { TICK_DT } from '../shared/constants';
 import { createSim, currentWeapon, giveWeapon, inaccuracy, unpackCombat, viewBasis, type StepEvents } from '../shared/combat';
-import type { MapDef } from '../shared/map';
+import { calloutAt, type MapDef } from '../shared/map';
 import { MOVE } from '../shared/constants';
 import { createPlayer, eyeHeight, horizontalSpeed } from '../shared/movement';
-import { MAX_CMDS_PER_MESSAGE, unpackPlayer, type LobbyPlayer, type ServerMsg, type WireCmd } from '../shared/protocol';
-import { rayWorld } from '../shared/raycast';
+import { MAX_CMDS_PER_MESSAGE, unpackPlayer, type LobbyPlayer, type ServerMsg, type Team, type WireCmd } from '../shared/protocol';
+import { rayWorld, rayWorldHit } from '../shared/raycast';
 import { NUM_SLOTS, PRIMARY_IDS, SLOT_PRIMARY, WEAPONS, WEAPON_LIST } from '../shared/weapons';
 import { CENTER, type Sfx, type Spatial, type Surface } from './audio';
 import { Footsteps } from './footsteps';
 import type { Hud } from './hud';
 import type { Input } from './input';
 import type { Net } from './net';
+import { paintColor, type Paint } from './paint';
 import { Predictor } from './prediction';
+import { selectTeammates, type MapState } from './minimap';
 import { INTERP_DELAY, Remotes } from './remotes';
 import type { ViewModel } from './viewmodel';
 
@@ -29,12 +31,13 @@ export interface GameDeps {
   hud: Hud;
   sfx: Sfx;
   vm: ViewModel;
+  paint: Paint;
   baseFov: number;
 }
 
 interface Tracer { line: THREE.Line; life: number }
 
-const SURFACE: Record<string, Surface> = { floor: 'sand', step: 'stone', wall: 'stone', crate: 'wood' };
+const SURFACE: Record<string, Surface> = { floor: 'sand', step: 'stone', wall: 'stone', crate: 'wood', prop: 'stone' };
 /** How far (units) each kind of sound carries. */
 const RANGE = { step: 1300, jump: 1100, shot: 3800, death: 2200 };
 
@@ -118,15 +121,18 @@ export class Game {
       case 'hit':
         hud.hitMarker(m.kill, m.head);
         sfx.hit(m.head, m.kill);
+        if (this.predictor && currentWeapon(this.predictor.combat).magSize === 0) sfx.whack(); // paddle connected
         break;
-      case 'hurt':
-        hud.hurt();
+      case 'hurt': {
+        const attacker = roster.get(m.by);
+        hud.hurt(attacker ? paintColor(attacker.team, m.by) : 0xff7a1a);
         sfx.hurt();
         break;
+      }
       case 'kill': {
         const me = net?.id ?? -1;
         hud.killFeed(name(m.killer), name(m.victim), WEAPON_LIST[m.weapon]?.name ?? '?', m.head, m.killer === me || m.victim === me);
-        if (m.victim === me) hud.setDeadText(`Killed by ${name(m.killer)} - respawning...`);
+        if (m.victim === me) hud.setDeadText(`Splattered by ${name(m.killer)} - respawning...`);
         else {
           const pos = this.remotes.positionOf(m.victim);
           if (pos) sfx.death(this.spatial(pos.x, pos.y + 40, pos.z, RANGE.death));
@@ -134,9 +140,24 @@ export class Game {
         break;
       }
       case 'shot': {
-        this.remotes.flash(m.id);
+        if (m.weapon === 0) this.remotes.swing(m.id); // paddle
+        else this.remotes.flash(m.id);
         const pos = this.remotes.positionOf(m.id);
         if (pos) sfx.shot(m.weapon, this.spatial(pos.x, pos.y + 60, pos.z, RANGE.shot));
+        // paint from their shot: splats on walls and on players
+        const shooter = roster.get(m.id);
+        const color = paintColor(shooter?.team ?? 'T', m.id);
+        const hits = m.hits ?? [];
+        for (let i = 0; i + 5 < hits.length; i += 6) {
+          const [x, y, z, nx, ny, nz] = [hits[i]!, hits[i + 1]!, hits[i + 2]!, hits[i + 3]!, hits[i + 4]!, hits[i + 5]!];
+          this.d.paint.addWorld({ x, y, z }, { x: nx, y: ny, z: nz }, color, m.weapon === 4 ? 16 : 30);
+          if (i === 0) sfx.impact(this.spatial(x, y, z, 1800));
+        }
+        const pv = m.pv ?? [];
+        for (let i = 0; i + 3 < pv.length; i += 4) {
+          if (pv[i] === (net?.id ?? -1)) continue; // your own body shows paint on the screen instead
+          this.remotes.addSplat(pv[i]!, pv[i + 1]!, pv[i + 2]!, pv[i + 3]!, color);
+        }
         break;
       }
       default:
@@ -188,12 +209,13 @@ export class Game {
     input.sensitivityScale = Math.tan((this.fov * Math.PI) / 360) / Math.tan((this.d.baseFov * Math.PI) / 360);
 
     // view model + HUD
-    vm.setWeapon(w.index);
+    vm.setWeapon(w.index, this.myPaint());
     const reload01 = c.reload > 0 ? 1 - c.reload / w.reloadTicks : 1;
     const draw01 = c.draw > 0 && w.drawTicks > 0 ? 1 - c.draw / w.drawTicks : 1;
     vm.update(dt, horizontalSpeed(sim.move), sim.move.onGround, reload01, draw01, c.alive && !c.scoped);
     const gap = (inaccuracy(sim, w) * (window.innerHeight / 2)) / Math.tan((this.fov * Math.PI) / 360);
     hud.update(c, gap + 4);
+    hud.setLocation(calloutAt(this.d.map, pos.x, pos.z));
     if (this.wasAlive && !c.alive) sfx.death();
     this.wasAlive = c.alive;
 
@@ -202,6 +224,35 @@ export class Game {
       this.remotes.update(this.serverNow() - INTERP_DELAY, this.d.roster, net.id, dt, (id, s) => this.remoteMovementSounds(id, s, dt));
       for (const id of [...this.remoteSteps.keys()]) if (!this.remotes.ids().includes(id)) this.remoteSteps.delete(id);
     }
+  }
+
+  /** Which side the local player is on (sandbox plays as T). */
+  myTeam(): Team {
+    const net = this.d.net;
+    return net ? (this.d.roster.get(net.id)?.team ?? 'T') : 'T';
+  }
+
+  /** Where the bomb is, for the map. Fed by the bomb logic (milestone 4); the map only ever shows it to T. */
+  bomb: { x: number; z: number } | null = null;
+
+  /** What the map may show: you, your own teammates and (T only) the bomb. Enemies are never included. */
+  mapState(): MapState | null {
+    if (!this.predictor) return null;
+    const team = this.myTeam();
+    const p = this.d.camera.position;
+    return {
+      self: { x: p.x, z: p.z, yaw: this.d.input.yaw },
+      team,
+      teammates: selectTeammates(this.remotes.mapEntries(), this.d.roster, team, this.d.net?.id ?? -1),
+      bomb: this.bomb,
+    };
+  }
+
+  /** The colour of this player's paint (sandbox uses orange). */
+  private myPaint(): number {
+    const net = this.d.net;
+    if (!net) return paintColor('T', 0);
+    return paintColor(this.d.roster.get(net.id)?.team ?? 'T', net.id);
   }
 
   /** Listener-relative position of a sound: distance falloff, stereo pan and wall muffling. */
@@ -285,16 +336,28 @@ export class Game {
     for (const shot of ev.shots) {
       const w = currentWeapon(sim.combat);
       if (w.magSize > 0) vm.kick(w.id === 'sniper' || w.id === 'shotgun' ? 2 : 1);
+      else vm.swing();
       sfx.shot(shot.weapon, CENTER);
       const { f, r } = viewBasis(sim.move.yaw, sim.move.pitch);
       const from = new THREE.Vector3(shot.origin.x + r.x * 7 + f.x * 18, shot.origin.y - 6, shot.origin.z + r.z * 7 + f.z * 18);
+      const color = this.myPaint();
       let impacts = 0;
-      for (const dir of shot.dirs.slice(0, 4)) {
-        if (w.magSize === 0) break;
-        const dist = Math.min(rayWorld(world, shot.origin, dir, 6000), 6000);
+      for (const dir of shot.dirs) {
+        const melee = w.magSize === 0;
+        const reach = melee ? w.range : 6000;
+        const hit = rayWorldHit(world, shot.origin, dir, reach);
+        const dist = hit ? hit.t : reach;
         const end = new THREE.Vector3(shot.origin.x + dir.x * dist, shot.origin.y + dir.y * dist, shot.origin.z + dir.z * dist);
-        this.addTracer(from, end);
-        if (dist < 6000 && impacts++ < 2) sfx.impact(this.spatial(end.x, end.y, end.z, 1800)); // bullet hits a wall
+        if (!melee && impacts < 4) this.addTracer(from, end, color);
+        if (hit) {
+          // The splat shows even if the ball turns out to hit a player first; the server's paint events cover players.
+          if (melee) {
+            sfx.whack(); // the paddle slaps the wall (no paint)
+          } else {
+            this.d.paint.addWorld(end, { x: hit.nx, y: hit.ny, z: hit.nz }, color, w.id === 'shotgun' ? 16 : 30);
+            if (impacts++ < 2) sfx.impact(this.spatial(end.x, end.y, end.z, 1800));
+          }
+        }
       }
     }
     if (ev.dryFire) sfx.dryFire();
@@ -302,9 +365,13 @@ export class Game {
     if (ev.switched) sfx.draw();
   }
 
-  private addTracer(a: THREE.Vector3, b: THREE.Vector3): void {
-    const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
-    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xfff0a0, transparent: true, opacity: 0.9 }));
+  /** A short streak of paint in flight. */
+  private addTracer(a: THREE.Vector3, b: THREE.Vector3, color: number): void {
+    const dir = b.clone().sub(a);
+    const len = dir.length();
+    const tail = a.clone().add(dir.clone().multiplyScalar(Math.min(1, 160 / Math.max(1, len)))); // streak, not the whole path
+    const geo = new THREE.BufferGeometry().setFromPoints([a, tail]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
     this.d.scene.add(line);
     this.tracers.push({ line, life: 0.07 });
   }

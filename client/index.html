@@ -17,6 +17,12 @@
     #crosshair i:nth-child(4) { left: var(--gap); top: -1px; width: 7px; height: 2px; }
     #hp, #ammo, #slots { position: fixed; bottom: 18px; font-size: 26px; font-weight: bold; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; }
     #hp { left: 24px; font-size: 34px; }
+    #minimap { position: fixed; left: 14px; top: 14px; width: 200px; height: 200px; pointer-events: none; filter: drop-shadow(0 0 6px rgba(0,0,0,.6)); }
+    #fullmap { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0,0,0,.62); pointer-events: none; }
+    #fullmap-canvas { max-width: 92vw; max-height: 86vh; border: 2px solid rgba(255,255,255,.25); border-radius: 6px; background: #1d1a14; }
+    .maplegend { margin-top: 10px; display: flex; gap: 22px; font-size: 14px; text-shadow: 0 0 3px #000; }
+    .maplegend .you { color: #fff; } .maplegend .mate { color: #ffa040; } .maplegend .bomb { color: #ff3b30; }
+    #location { position: fixed; left: 26px; bottom: 66px; font-size: 17px; letter-spacing: 1px; color: #ffd86b; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; text-transform: uppercase; }
     #ammo { right: 24px; }
     #slots { left: 50%; transform: translateX(-50%); font-size: 14px; font-weight: normal; display: flex; gap: 14px; bottom: 14px; }
     #slots span { opacity: .55; } #slots span.on { opacity: 1; color: #ffd86b; }
@@ -27,12 +33,14 @@
       background: linear-gradient(45deg, transparent 45%, #fff 45%, #fff 55%, transparent 55%), linear-gradient(-45deg, transparent 45%, #fff 45%, #fff 55%, transparent 55%); }
     #hitmarker.head { filter: drop-shadow(0 0 3px #fa0); } #hitmarker.kill { filter: drop-shadow(0 0 4px #f33); transform: scale(1.5); }
     #vignette { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .15s; box-shadow: inset 0 0 160px 40px rgba(220,0,0,.7); }
+    #splats { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+    .screensplat { position: absolute; opacity: .92; transition: opacity 3.6s ease-in 0.4s; filter: drop-shadow(0 0 6px rgba(0,0,0,.35)); }
     #deadmsg { position: fixed; top: 38%; left: 50%; transform: translateX(-50%); font-size: 28px; font-weight: bold; text-shadow: 0 0 6px #000; pointer-events: none; text-align: center; }
     #scope { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle at center, transparent 0, transparent 34vh, #000 34.4vh); }
     #scope::before, #scope::after { content: ''; position: absolute; background: #000; }
     #scope::before { left: 0; right: 0; top: 50%; height: 1px; }
     #scope::after { top: 0; bottom: 0; left: 50%; width: 1px; }
-    #hud { position: fixed; left: 12px; top: 10px; font-size: 13px; line-height: 1.5; text-shadow: 0 0 3px #000; white-space: pre; pointer-events: none; }
+    #hud { position: fixed; left: 12px; top: 226px; font-size: 13px; line-height: 1.5; text-shadow: 0 0 3px #000; white-space: pre; pointer-events: none; }
     #notice { position: fixed; top: 14%; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.7); padding: 8px 16px; border-radius: 6px; font-size: 15px; pointer-events: none; }
     .screen { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.78); text-align: center; }
     #overlay { cursor: pointer; background: rgba(0, 0, 0, 0.72); }
@@ -66,12 +74,23 @@
   <div id="crosshair" hidden><i></i><i></i><i></i><i></i></div>
   <div id="hud"></div>
   <div id="gamehud" hidden>
+    <canvas id="minimap" width="200" height="200"></canvas>
+    <div id="fullmap" hidden>
+      <canvas id="fullmap-canvas" width="860" height="780"></canvas>
+      <div class="maplegend">
+        <span class="you">&#9650; You</span>
+        <span class="mate">&#9650; Teammates</span>
+        <span class="bomb" id="legend-bomb">&#9670; Bomb (T only)</span>
+      </div>
+    </div>
+    <div id="location"></div>
     <div id="hp"></div>
     <div id="slots"></div>
     <div id="ammo"></div>
     <div id="killfeed"></div>
     <div id="hitmarker" hidden></div>
     <div id="vignette"></div>
+    <div id="splats"></div>
     <div id="deadmsg" hidden>You died - respawning...</div>
     <div id="scope" hidden></div>
   </div>
@@ -79,7 +98,7 @@
 
   <div id="menu" class="screen">
     <h1>DEFUSE ZERO</h1>
-    <p>Tactical bomb-defusal shooter &mdash; LAN multiplayer</p>
+    <p>Paintball tactical shooter &mdash; LAN multiplayer</p>
     <div class="row"><input id="name" type="text" maxlength="16" placeholder="Your name" autocomplete="off" /></div>
     <div class="row">
       <button id="btn-join">Join LAN game</button>
@@ -130,7 +149,7 @@
       Left click fire &nbsp;&middot;&nbsp; Right click scope (sniper) &nbsp;&middot;&nbsp; R reload<br />
       1 primary &nbsp;&middot;&nbsp; 2 pistol &nbsp;&middot;&nbsp; 3 knife &nbsp;&middot;&nbsp; Q last weapon &nbsp;&middot;&nbsp; wheel cycle<br />
       G cycle primary (temporary, until the buy menu) &nbsp;&middot;&nbsp; K respawn (sandbox)<br />
-      F3 debug HUD &nbsp;&middot;&nbsp; Esc release mouse
+      Hold Tab for the full map &nbsp;&middot;&nbsp; F3 debug HUD &nbsp;&middot;&nbsp; Esc release mouse
     </div>
     <div class="row"><button id="btn-quit">Leave match</button></div>
   </div>

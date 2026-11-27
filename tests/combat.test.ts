@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { World, type Box } from '../shared/collision';
 import { createSim, inaccuracy, packCombat, stepSim, unpackCombat, viewBasis, type PlayerSim, type StepEvents } from '../shared/combat';
 import { createPlayer, emptyCmd, type UserCmd } from '../shared/movement';
-import { rayBox, rayPlayer, rayWorld } from '../shared/raycast';
+import { rayBox, rayPlayer, rayWorld, rayWorldHit } from '../shared/raycast';
 import { WEAPONS, damageFor, type WeaponId } from '../shared/weapons';
 
 const floor: Box = { min: [-5000, -64, -5000], max: [5000, 0, 5000], kind: 'floor' };
@@ -94,6 +94,71 @@ test('recoil kicks the view up, grows with the spray, and recovers', () => {
   idle(sim, 120);
   assert.ok(sim.combat.punchPitch < peak * 0.05, 'recovers');
   assert.equal(sim.combat.shots, 0, 'spray pattern resets');
+});
+
+/** View punch (degrees: [right, up]) after each shot of a continuous spray. */
+function spray(id: WeaponId, shots: number, slot = 0): [number, number][] {
+  const sim = newSim(id);
+  idle(sim, 80, { slot }); // finish the draw
+  const out: [number, number][] = [];
+  for (let i = 0; i < 400 && out.length < shots; i++) {
+    const ev = stepSim(sim, { ...emptyCmd(sim.move.yaw), fire: slot === 1 ? i % 11 === 0 : true, slot }, world, 1000 + i);
+    if (ev.shots.length) out.push([-sim.combat.punchYaw * 57.29578, sim.combat.punchPitch * 57.29578]);
+  }
+  return out;
+}
+
+test('rifle spray follows the classic "7": straight up, then left, then right, then left again', () => {
+  const p = spray('rifle', 30);
+  assert.equal(p.length, 30);
+  const at = (n: number) => p[n - 1]!; // [right, up] after shot n
+  // 1. climbs almost straight up
+  assert.ok(at(7)[1] > 5, `climb ${at(7)[1]}`);
+  assert.ok(Math.abs(at(7)[0]) < 1, 'no sideways drift yet');
+  // 2. pulls LEFT (negative right) between shots 8 and 13
+  assert.ok(at(13)[0] < at(7)[0] - 2, `left pull ${at(7)[0]} -> ${at(13)[0]}`);
+  // 3. swings back RIGHT between 14 and 21
+  assert.ok(at(21)[0] > at(13)[0] + 4, `right swing ${at(13)[0]} -> ${at(21)[0]}`);
+  // 4. drifts LEFT again at the top, climb has levelled off
+  assert.ok(at(28)[0] < at(21)[0] - 3, `left again ${at(21)[0]} -> ${at(28)[0]}`);
+  assert.ok(at(30)[1] - at(15)[1] < 1.5, 'vertical climb flattens at the top');
+  assert.ok(at(15)[1] > 8, 'total climb is large');
+});
+
+test('the spray pattern is fixed: identical every time, restarts after a pause', () => {
+  assert.deepEqual(spray('rifle', 15), spray('rifle', 15));
+  const sim = newSim('rifle');
+  idle(sim, 80);
+  run(sim, 40, { fire: true });
+  assert.ok(sim.combat.shots > 3);
+  idle(sim, 80); // let go for over a second
+  assert.equal(sim.combat.shots, 0, 'pattern restarts');
+  assert.ok(Math.abs(sim.combat.punchPitch) < 0.001, 'view has recovered');
+});
+
+test('SMG spray is a tight MP5-style climb: about 5 degrees, barely any sideways drift', () => {
+  const p = spray('smg', 30);
+  assert.equal(p.length, 30);
+  assert.ok(p[29]![1] > 4.5 && p[29]![1] < 5.6, `total climb ${p[29]![1]}`);
+  assert.ok(p[29]![1] < spray('rifle', 30)[29]![1] * 0.6, 'much gentler than the rifle');
+  const lateral = Math.max(...p.map((s) => Math.abs(s[0])));
+  assert.ok(lateral < 0.7, `sideways wobble stays small (${lateral})`);
+  assert.ok(p[9]![1] > 3.5, 'climbs steadily in the first 10 shots');
+  assert.ok(p[29]![1] - p[19]![1] < 0.4, 'the climb has levelled off by shot 20');
+  assert.deepEqual(spray('smg', 20), spray('smg', 20), 'identical every time');
+});
+
+test('pistol: 20 rounds, semi-auto, gentle climb that levels off', () => {
+  const sim = newSim();
+  assert.equal(sim.combat.slots[1]!.mag, 20);
+  assert.equal(sim.combat.slots[1]!.reserve, 100);
+  assert.equal(WEAPONS.pistol.damage, 30);
+  assert.equal(WEAPONS.pistol.auto, false);
+  const p = spray('pistol', 12, 1);
+  assert.equal(p.length, 12);
+  assert.ok(p[9]![1] > 3 && p[9]![1] < 4.5, `10 shots climb ${p[9]![1]}`);
+  assert.ok(p[11]![1] - p[9]![1] < 0.5, 'levels off');
+  assert.ok(p[11]![1] < spray('rifle', 12)[11]![1] / 2, 'far gentler than the rifle');
 });
 
 test('first shot is accurate; moving and jumping widen the spread', () => {
@@ -198,6 +263,25 @@ test('raycasts: hit groups, crouching lowers the head, walls block', () => {
   assert.ok(Math.abs(rayWorld(wall, o, fwd, 9999) - 240) < 1e-9);
   assert.equal(rayWorld(wall, o, { x: 0, y: 1, z: 0 }, 1000), 1000, 'nothing above');
   assert.equal(rayBox(o, { x: 1, y: 0, z: 0 }, [-1, 0, 0], [1, 100, 1], 9999), null);
+});
+
+test('paint splats: rays report which face they hit, with the outward normal', () => {
+  const room = new World([
+    floor,
+    { min: [-100, 0, -300], max: [100, 300, -260], kind: 'wall' }, // wall in front, faces +z toward the shooter
+    { min: [300, 0, -100], max: [340, 64, 100], kind: 'crate' }, // box to the east, west face faces -x
+  ]);
+  const o = { x: 0, y: 64, z: 0 };
+  const wall = rayWorldHit(room, o, { x: 0, y: 0, z: -1 }, 9999)!;
+  assert.ok(Math.abs(wall.t - 260) < 1e-9);
+  assert.deepEqual([wall.nx, wall.ny, wall.nz], [0, 0, 1], 'a wall facing the shooter points back at them');
+  const down = rayWorldHit(room, o, { x: 0, y: -1, z: 0 }, 9999)!;
+  assert.deepEqual([down.nx, down.ny, down.nz], [0, 1, 0], 'floor normal points up');
+  assert.ok(Math.abs(down.t - 64) < 1e-9);
+  const east = rayWorldHit(room, { x: 0, y: 30, z: 0 }, { x: 1, y: 0, z: 0 }, 9999)!;
+  assert.deepEqual([east.nx, east.ny, east.nz], [-1, 0, 0], 'west face of the crate points west');
+  assert.equal(rayWorldHit(room, o, { x: 0, y: 1, z: 0 }, 500), null, 'open sky is not a surface');
+  assert.equal(rayWorldHit(room, o, { x: 0, y: 0, z: -1 }, 100), null, 'out of range');
 });
 
 test('combat state survives packing for snapshots', () => {

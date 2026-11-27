@@ -23,6 +23,39 @@ export function rayBox(o: Vec3, d: Vec3, min: readonly number[], max: readonly n
   return tMin;
 }
 
+export interface SurfaceHit { t: number; nx: number; ny: number; nz: number }
+
+/** Like rayBox but also reports the outward normal of the face that was hit (null if the ray starts inside). */
+export function rayBoxHit(o: Vec3, d: Vec3, min: readonly number[], max: readonly number[], maxT: number): SurfaceHit | null {
+  let tMin = 0, tMax = maxT, axis = -1, sign = 0;
+  const origin = [o.x, o.y, o.z], dir = [d.x, d.y, d.z];
+  for (let i = 0; i < 3; i++) {
+    const oi = origin[i]!, di = dir[i]!, lo = min[i]!, hi = max[i]!;
+    if (Math.abs(di) < 1e-12) {
+      if (oi < lo || oi > hi) return null;
+    } else {
+      let t1 = (lo - oi) / di, t2 = (hi - oi) / di;
+      let nearSign = -1; // entering through the low face => normal points to -axis
+      if (t1 > t2) { const s = t1; t1 = t2; t2 = s; nearSign = 1; }
+      if (t1 > tMin) { tMin = t1; axis = i; sign = nearSign; }
+      if (t2 < tMax) tMax = t2;
+      if (tMin > tMax) return null;
+    }
+  }
+  if (axis < 0) return null;
+  return { t: tMin, nx: axis === 0 ? sign : 0, ny: axis === 1 ? sign : 0, nz: axis === 2 ? sign : 0 };
+}
+
+/** Nearest world surface along the ray (with its normal), or null if nothing is hit within maxT. */
+export function rayWorldHit(world: World, o: Vec3, d: Vec3, maxT: number): SurfaceHit | null {
+  let best: SurfaceHit | null = null;
+  for (const b of world.boxes as readonly Box[]) {
+    const h = rayBoxHit(o, d, b.min, b.max, best ? best.t : maxT);
+    if (h && (!best || h.t < best.t)) best = h;
+  }
+  return best;
+}
+
 /** Distance to the nearest world surface along the ray, or maxT if nothing is hit. */
 export function rayWorld(world: World, o: Vec3, d: Vec3, maxT: number): number {
   let best = maxT;

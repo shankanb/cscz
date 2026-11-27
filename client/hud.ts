@@ -1,5 +1,6 @@
 import { NUM_SLOTS, WEAPON_LIST } from '../shared/weapons';
 import type { CombatState } from '../shared/combat';
+import { tintedSplatCanvas } from './textures';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -11,6 +12,9 @@ export class Hud {
   private readonly feed = $('killfeed');
   private readonly marker = $('hitmarker');
   private readonly vignette = $('vignette');
+  private readonly splats = $('splats');
+  private readonly location = $('location');
+  private lastLocation = '';
   private readonly dead = $('deadmsg');
   private readonly scope = $('scope');
   private readonly crosshair = $('crosshair');
@@ -28,7 +32,7 @@ export class Hud {
       this.ammo.textContent = w.name;
     } else {
       const status = c.reload > 0 ? 'reloading...' : c.draw > 0 ? '' : '';
-      this.ammo.textContent = `${w.name}   ${s.mag} / ${s.reserve}  ${status}`;
+      this.ammo.textContent = `${w.name}   ${s.mag} / ${s.reserve} balls  ${status}`;
       this.ammo.style.color = s.mag === 0 ? '#f55' : s.mag <= w.magSize * 0.25 ? '#fc6' : '#fff';
     }
 
@@ -53,6 +57,13 @@ export class Hud {
     this.crosshair.style.opacity = c.scoped || !c.alive ? '0' : '1';
   }
 
+  /** Where you are, by callout name; only touches the DOM when it changes. */
+  setLocation(name: string): void {
+    if (name === this.lastLocation) return;
+    this.lastLocation = name;
+    this.location.textContent = name;
+  }
+
   hitMarker(kill: boolean, head: boolean): void {
     this.marker.className = kill ? 'kill' : head ? 'head' : '';
     this.marker.hidden = false;
@@ -60,10 +71,23 @@ export class Hud {
     this.markerTimer = window.setTimeout(() => (this.marker.hidden = true), kill ? 260 : 130);
   }
 
-  hurt(): void {
+  /** Paint hit: a brief flash plus a splat in the shooter's colour that runs and fades on the screen. */
+  hurt(paint: number): void {
     this.vignette.style.opacity = '1';
     window.clearTimeout(this.hurtTimer);
     this.hurtTimer = window.setTimeout(() => (this.vignette.style.opacity = '0'), 120);
+
+    const c = tintedSplatCanvas(paint, Math.floor(Math.random() * 4), 256);
+    const size = 200 + Math.random() * 240;
+    c.className = 'screensplat';
+    c.style.width = c.style.height = `${size}px`;
+    c.style.left = `${8 + Math.random() * 70}%`;
+    c.style.top = `${10 + Math.random() * 60}%`;
+    c.style.transform = `translate(-50%,-50%) rotate(${Math.floor(Math.random() * 360)}deg)`;
+    this.splats.append(c);
+    while (this.splats.children.length > 8) this.splats.firstElementChild?.remove();
+    requestAnimationFrame(() => requestAnimationFrame(() => (c.style.opacity = '0')));
+    window.setTimeout(() => c.remove(), 4200);
   }
 
   /** Kill feed line. Names are untrusted: textContent only. */
@@ -84,6 +108,7 @@ export class Hud {
     this.feed.replaceChildren();
     this.marker.hidden = true;
     this.vignette.style.opacity = '0';
+    this.splats.replaceChildren();
     this.dead.hidden = true;
     this.scope.hidden = true;
     this.lastSlotsKey = '';

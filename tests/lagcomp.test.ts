@@ -70,6 +70,54 @@ test('body shot does 33 damage reduced by distance; target survives', () => {
   assert.equal(d.target.combat.health, 100 - expected);
 });
 
+test('other players are told where the paint landed: on the wall, or on the victim', () => {
+  // wall hit: everyone except the shooter gets splat positions with the surface normal
+  const w = duel({ walls: [{ min: [1900, 0, 2700], max: [2100, 300, 2720], kind: 'wall' }] });
+  w.send({ fire: true });
+  const wallShot = w.b.of('shot').find((s) => s.hits && s.hits.length >= 6)!;
+  assert.ok(wallShot, 'target receives a shot event with impacts');
+  assert.equal(wallShot.hits!.length % 6, 0);
+  assert.deepEqual(wallShot.hits!.slice(3, 6), [0, 0, 1], 'normal faces the shooter');
+  assert.ok(Math.abs(wallShot.hits![2]! - 2720) < 0.2, 'impact on the near face of the wall');
+  assert.equal(w.a.of('shot').length, 0, 'the shooter predicts their own paint');
+
+  // player hit: paint offset is measured from the victim's feet
+  const p = duel();
+  p.send({ fire: true, pitch: Math.atan2(-40, 500) });
+  const hit = p.b.of('shot').find((s) => s.pv && s.pv.length >= 4)!;
+  assert.ok(hit, 'player paint reported');
+  assert.equal(hit.pv![0], p.bid);
+  // eye 64 aimed 40 units down over 500 units => the ball lands about 24 units above the victim's feet
+  assert.ok(Math.abs(hit.pv![2]! - 24) < 1, `hit height ${hit.pv![2]}`);
+  assert.ok(!hit.hits || hit.hits.length === 0, 'no wall splat when the ball hits a player');
+  assert.equal(p.b.of('hurt')[0]!.by, p.aid, 'victim learns the shooter id (for splat colour)');
+});
+
+test('the paddle hits at arm\'s length and ignores far targets, with no paint splats', () => {
+  const d = duel();
+  d.place(d.target, 2000, 2950, 0); // 50 units in front of the shooter
+  for (let i = 0; i < 30; i++) d.send({ slot: 2 }); // equip the paddle and wait out the draw
+  d.send({ slot: 2, fire: true, pitch: Math.atan2(-30, 50) }); // aim at the chest
+  const hit = d.a.of('hit')[0]!;
+  assert.ok(hit, 'paddle swing registers a hit');
+  assert.equal(hit.dmg, 50);
+  assert.ok(d.b.of('shot').length === 1 && !d.b.of('shot')[0]!.pv, 'others see the swing but no paint on the victim');
+
+  const far = duel();
+  far.place(far.target, 2000, 2850, 0); // 150 units away: out of reach
+  for (let i = 0; i < 30; i++) far.send({ slot: 2 });
+  far.send({ slot: 2, fire: true, pitch: Math.atan2(-30, 150) });
+  assert.equal(far.a.of('hit').length, 0, 'too far to hit');
+  assert.ok(far.b.of('shot').length === 1, 'the swing itself is still seen');
+
+  const wall = duel({ walls: [{ min: [1900, 0, 2930], max: [2100, 300, 2950], kind: 'wall' }] });
+  wall.place(wall.target, 2000, 2000, 0);
+  for (let i = 0; i < 30; i++) wall.send({ slot: 2 });
+  wall.send({ slot: 2, fire: true });
+  assert.equal(wall.b.of('shot').length, 1, 'the swing is seen');
+  assert.ok(!wall.b.of('shot')[0]!.hits, 'swinging at a wall leaves no paint');
+});
+
 test('walls block bullets', () => {
   const d = duel({ walls: [{ min: [1900, 0, 2700], max: [2100, 300, 2720], kind: 'wall' }] });
   d.send({ fire: true });

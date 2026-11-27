@@ -7,7 +7,7 @@ import {
   MAX_PER_TEAM, MAX_PLAYERS, SNAPSHOT_EVERY_TICKS, packPlayer, parseClientMsg, unpackCmd,
   type ClientMsg, type LobbyPlayer, type Phase, type ServerMsg, type Team, type WireCmd,
 } from '../shared/protocol';
-import { rayPlayer, rayWorld, type HitGroup } from '../shared/raycast';
+import { rayPlayer, rayWorldHit, type HitGroup } from '../shared/raycast';
 import { SLOT_PRIMARY, WEAPON_LIST, damageFor, type WeaponId } from '../shared/weapons';
 
 /** Transport-agnostic connection so the room can be unit-tested without sockets. */
@@ -238,24 +238,39 @@ export class Room {
 
     // total damage per victim over all pellets (shotgun)
     const dealt = new Map<Client, { dmg: number; head: boolean }>();
+    const worldHits: number[] = []; // paint splats on walls: x,y,z,nx,ny,nz
+    const playerHits: number[] = []; // paint splats on players: id,dx,dy,dz
+    const r1 = (v: number) => Math.round(v * 10) / 10;
     for (const dir of shot.dirs) {
-      let best = rayWorld(this.world, shot.origin, dir, w.range);
+      const wallHit = rayWorldHit(this.world, shot.origin, dir, w.range);
+      let best = wallHit ? wallHit.t : w.range;
       let victim: Client | null = null;
+      let victimPos: { x: number; y: number; z: number } | null = null;
       let group: HitGroup = 'body';
       for (const { c, pos } of targets) {
         const hit = rayPlayer(shot.origin, dir, pos.x, pos.y, pos.z, pos.crouched, best);
-        if (hit && hit.t < best) { best = hit.t; victim = c; group = hit.group; }
+        if (hit && hit.t < best) { best = hit.t; victim = c; victimPos = pos; group = hit.group; }
       }
-      if (victim) {
+      if (victim && victimPos) {
         const prev = dealt.get(victim) ?? { dmg: 0, head: false };
         prev.dmg += damageFor(w, best, group);
         prev.head ||= group === 'head';
         dealt.set(victim, prev);
+        if (w.magSize > 0 && playerHits.length < 4 * 4) { // paintballs splat; the paddle does not
+          playerHits.push(victim.id, r1(shot.origin.x + dir.x * best - victimPos.x),
+            r1(shot.origin.y + dir.y * best - victimPos.y), r1(shot.origin.z + dir.z * best - victimPos.z));
+        }
+      } else if (wallHit && w.magSize > 0 && worldHits.length < 6 * 6) {
+        worldHits.push(r1(shot.origin.x + dir.x * best), r1(shot.origin.y + dir.y * best), r1(shot.origin.z + dir.z * best),
+          wallHit.nx, wallHit.ny, wallHit.nz);
       }
     }
 
-    // others hear/see the shot (the shooter predicted it locally)
-    for (const c of this.joined()) if (c !== shooter) this.send(c.id, { t: 'shot', id: shooter.id, weapon: w.index });
+    // others hear/see the shot and its paint (the shooter predicted it locally)
+    const msg: ServerMsg = { t: 'shot', id: shooter.id, weapon: w.index };
+    if (worldHits.length) msg.hits = worldHits;
+    if (playerHits.length) msg.pv = playerHits;
+    for (const c of this.joined()) if (c !== shooter) this.send(c.id, msg);
 
     for (const [victim, { dmg, head }] of dealt) this.applyDamage(shooter, victim, shot, dmg, head);
   }
@@ -267,7 +282,7 @@ export class Room {
     vc.health = Math.max(0, vc.health - dmg);
     const kill = vc.health === 0;
     this.send(shooter.id, { t: 'hit', victim: victim.id, dmg, head, kill });
-    this.send(victim.id, { t: 'hurt', dmg, fx: shot.origin.x, fz: shot.origin.z });
+    this.send(victim.id, { t: 'hurt', dmg, fx: shot.origin.x, fz: shot.origin.z, by: shooter.id });
     if (kill) {
       vc.alive = false;
       vc.scoped = false;
